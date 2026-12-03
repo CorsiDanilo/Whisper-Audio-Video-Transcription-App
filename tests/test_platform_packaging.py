@@ -72,6 +72,14 @@ class PlatformPackagingTests(unittest.TestCase):
         self.assertIn("os: macos-15-intel", workflow)
         self.assertNotIn("os: macos-13", workflow)
 
+    def test_macos_arm64_build_uses_available_runner(self):
+        workflow = Path(".github/workflows/build_installers.yml").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn("os: macos-15\n", workflow)
+        self.assertNotIn("os: macos-14", workflow)
+
     def test_manifest_uses_exact_architecture_asset(self):
         manifest = Manifest(
             {

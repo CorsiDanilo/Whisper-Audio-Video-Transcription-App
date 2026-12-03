@@ -26,7 +26,7 @@ jobs:
             pyinstaller_name: WhisperUtilitySetup_macOS_x64
             app_artifact: whisper_app_mac_x64.zip
             requirements: requirements_macos.txt
-          - os: macos-14
+          - os: macos-15
             installer_name: WhisperUtilitySetup_macOS_arm64
             pyinstaller_name: WhisperUtilitySetup_macOS_arm64
             app_artifact: whisper_app_mac_arm64.zip
