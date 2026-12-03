@@ -26,7 +26,15 @@ _splash.update_status("init", 15)
 from installer.hardware_detector import detect_hardware  # noqa: E402, F401 (warms up hw detection module)
 _splash.update_status("hw", 45)
 
-from installer.gui import InstallerWizard  # noqa: E402
+try:
+    from installer.gui import InstallerWizard  # noqa: E402
+except ImportError as exc:
+    _splash.close()
+    print(
+        f"Graphical installer requires Tkinter (on Linux install python3-tk): {exc}",
+        file=sys.stderr,
+    )
+    sys.exit(1)
 _splash.update_status("gui", 80)
 
 

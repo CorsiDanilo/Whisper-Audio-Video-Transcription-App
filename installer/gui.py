@@ -17,7 +17,6 @@ import sys
 import threading
 import tkinter as tk
 from tkinter import filedialog, ttk
-import ctypes
 from typing import Optional
 
 from installer.downloader import DownloadError, FileDownloader, format_bytes, format_eta
@@ -30,6 +29,7 @@ from installer.shortcut_manager import create_shortcuts, create_uninstaller
 from installer.config_manager import load_existing_configs, save_merged_configs
 
 if sys.platform == "win32":
+    import ctypes
     try:
         app_id = "CorsiDanilo.WhisperUtility.Installer"
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
@@ -113,8 +113,15 @@ class InstallerWizard(tk.Tk):
         self.configure(bg=BG)
         self._center_window()
 
+        self._icon_img = None
         try:
-            self.iconbitmap(self._resource("logo.ico"))
+            if sys.platform == "win32":
+                self.iconbitmap(self._resource("logo.ico"))
+            else:
+                png_path = self._resource("logo.png")
+                if os.path.isfile(png_path):
+                    self._icon_img = tk.PhotoImage(file=png_path)
+                    self.iconphoto(True, self._icon_img)
         except Exception:
             pass
 

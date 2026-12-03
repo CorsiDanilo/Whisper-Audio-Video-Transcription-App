@@ -11,7 +11,7 @@ Communicates with a self-hosted Whisper STT service (e.g. at http://192.168.1.32
 import os
 import time
 import logging
-from typing import Tuple, List, Dict, Any, Optional
+from typing import Tuple, List, Dict, Any, Optional, Generator
 import requests
 
 logger = logging.getLogger(__name__)
@@ -293,4 +293,165 @@ def transcribe_remote_file(
     }
 
     return transcribed_text, metadata
+
+
+def cancel_remote_job(server_url: str, job_id: str) -> bool:
+    """Request cooperative cancellation of a remote transcription job."""
+    if not server_url or not job_id:
+        return False
+    clean_url = server_url.rstrip("/")
+    try:
+        resp = requests.post(
+            f"{clean_url}/api/transcribe/jobs/{job_id}/cancel",
+            timeout=DEFAULT_TIMEOUT_CONNECT,
+        )
+        return resp.status_code == 200
+    except Exception as e:
+        logger.debug(f"Could not cancel remote job {job_id}: {e}")
+        return False
+
+
+def transcribe_remote_file_stream(
+    file_path: str,
+    server_url: str,
+    language: Optional[str] = None,
+    temperature: float = 0.0,
+    prompt: Optional[str] = None,
+    beam_size: int = 2,
+    condition_on_previous_text: bool = False,
+    word_timestamps: bool = False,
+    timeout: int = DEFAULT_TIMEOUT_TRANSCRIBE,
+    poll_interval: float = 1.5,
+) -> Generator[Dict[str, Any], None, None]:
+    """Upload audio to /api/transcribe/jobs and stream incremental segments via polling.
+    Falls back to /v1/audio/transcriptions if the server does not expose async jobs.
+    Cancels the remote job automatically if the caller stops consuming (e.g. GeneratorExit).
+    """
+    if not os.path.exists(file_path):
+        raise FileNotFoundError(f"File audio non trovato: {file_path}")
+
+    clean_url = server_url.rstrip("/")
+    jobs_endpoint = f"{clean_url}/api/transcribe/jobs"
+    filename = os.path.basename(file_path)
+    file_ext = os.path.splitext(filename)[1].lower()
+    mime_type = "audio/mpeg" if file_ext == ".mp3" else "audio/wav"
+
+    data: Dict[str, Any] = {
+        "temperature": str(temperature) if temperature is not None else "0.0",
+        "beam_size": str(beam_size) if beam_size is not None else "2",
+        "condition_on_previous_text": "true" if condition_on_previous_text else "false",
+        "word_timestamps": "true" if word_timestamps else "false",
+    }
+    if language and language.strip() and language.strip().lower() != "auto":
+        data["language"] = language.strip().lower()
+    if prompt and prompt.strip():
+        data["prompt"] = prompt.strip()
+
+    with open(file_path, "rb") as f:
+        resp = requests.post(
+            jobs_endpoint,
+            files={"file": (filename, f, mime_type)},
+            data=data,
+            timeout=max(120, DEFAULT_TIMEOUT_CONNECT * 10),
+        )
+
+    # Fallback for generic OpenAI-compatible servers without /api/transcribe/jobs
+    if resp.status_code in (404, 405):
+        logger.info("Remote server does not support /api/transcribe/jobs, falling back to /v1/audio/transcriptions.")
+        text, meta = transcribe_remote_file(
+            file_path=file_path,
+            server_url=server_url,
+            language=language,
+            temperature=temperature,
+            prompt=prompt,
+            beam_size=beam_size,
+            condition_on_previous_text=condition_on_previous_text,
+            word_timestamps=word_timestamps,
+            timeout=timeout,
+        )
+        segs = meta.get("segments") or []
+        if not segs and meta.get("words"):
+            segs = [{"start": 0.0, "end": meta.get("duration", 0.0), "text": text, "words": meta["words"]}]
+        if segs:
+            yield {"event": "segments", "segments": segs, "progress": 100.0, "status": "completed"}
+        yield {"event": "done", "text": text, "metadata": meta}
+        return
+
+    if resp.status_code not in (200, 202):
+        err_detail = resp.text
+        try:
+            err_detail = resp.json().get("detail", resp.text)
+        except Exception:
+            pass
+        raise RuntimeError(f"Errore dal server remoto ({resp.status_code}): {err_detail}")
+
+    job_id = resp.json()["job_id"]
+    yield {"event": "started", "job_id": job_id}
+
+    next_index = 0
+    finished = False
+    started_at = time.time()
+    poll_url = f"{clean_url}/api/transcribe/jobs/{job_id}"
+    consecutive_poll_errors = 0
+
+    try:
+        while True:
+            if (time.time() - started_at) > timeout:
+                raise TimeoutError(f"Timeout trascrizione remota dopo {timeout}s (job {job_id}).")
+
+            try:
+                poll_resp = requests.get(
+                    poll_url,
+                    params={"after": next_index},
+                    timeout=DEFAULT_TIMEOUT_CONNECT * 2,
+                )
+                consecutive_poll_errors = 0
+            except requests.exceptions.RequestException as poll_err:
+                consecutive_poll_errors += 1
+                if consecutive_poll_errors >= 4:
+                    raise RuntimeError(f"Connessione persa durante il polling del job {job_id}: {poll_err}") from poll_err
+                time.sleep(poll_interval)
+                continue
+
+            if poll_resp.status_code != 200:
+                raise RuntimeError(f"Errore polling job {job_id} ({poll_resp.status_code}): {poll_resp.text[:200]}")
+
+            job_data = poll_resp.json()
+            status = job_data.get("status", "processing")
+            new_segments = job_data.get("segments") or []
+
+            if new_segments:
+                next_index = job_data.get("next_index", next_index + len(new_segments))
+                yield {
+                    "event": "segments",
+                    "segments": new_segments,
+                    "progress": float(job_data.get("progress") or 0.0),
+                    "duration": float(job_data.get("duration") or 0.0),
+                    "processed_sec": float(job_data.get("processed_sec") or 0.0),
+                    "status": status,
+                }
+            elif status in ("queued", "processing", "cancelling"):
+                yield {
+                    "event": "status",
+                    "status": status,
+                    "progress": float(job_data.get("progress") or 0.0),
+                    "duration": float(job_data.get("duration") or 0.0),
+                    "processed_sec": float(job_data.get("processed_sec") or 0.0),
+                }
+
+            if status == "completed":
+                finished = True
+                yield {"event": "done", "text": job_data.get("text") or "", "metadata": job_data}
+                return
+            if status == "cancelled":
+                finished = True
+                raise RuntimeError("Trascrizione annullata sul server remoto.")
+            if status == "error":
+                finished = True
+                raise RuntimeError(job_data.get("error") or "Errore trascrizione sul server remoto.")
+
+            time.sleep(poll_interval)
+    finally:
+        if not finished:
+            cancel_remote_job(clean_url, job_id)
 

@@ -26,7 +26,10 @@ WHISPER_MODEL_FALLBACKS = [
 ]
 
 def get_app_config_dir() -> str:
-    """Return OS-native system AppData folder for WhisperUtility configurations."""
+    """Return OS-native system AppData folder (or WHISPER_CONFIG_DIR override)."""
+    override = os.environ.get("WHISPER_CONFIG_DIR")
+    if override and override.strip():
+        return os.path.abspath(os.path.expanduser(override.strip()))
     if sys.platform == "win32":
         base = os.environ.get("APPDATA") or os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
         return os.path.join(base, "WhisperUtility")

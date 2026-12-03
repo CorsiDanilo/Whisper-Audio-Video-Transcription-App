@@ -131,6 +131,7 @@ jobs:
             --name "${{ matrix.pyinstaller_name }}" \
             --add-data "installer/manifest.json${DATA_SEP}." \
             --add-data "logo.ico${DATA_SEP}." \
+            --add-data "logo.png${DATA_SEP}." \
             "${ICON_ARGS[@]}" \
             installer/installer_main.py
         shell: bash

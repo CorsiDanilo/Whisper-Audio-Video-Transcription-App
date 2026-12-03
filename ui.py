@@ -1,6 +1,7 @@
 import logging
 import os
 import signal
+import sys
 import yaml
 from security_utils import (
     SecurityError,
@@ -270,25 +271,74 @@ def notify_copy():
     gr.Info(_("text_copied"))
 
 
+def _linux_native_dialog(mode: str, title: str, initial_path: str = ""):
+    """Fallback native file/folder dialog on Linux when python3-tk is unavailable."""
+    if sys.platform != "linux":
+        return None
+    import shutil
+    import subprocess
+
+    zenity = shutil.which("zenity")
+    kdialog = shutil.which("kdialog")
+    if zenity:
+        cmd = [zenity, "--file-selection", f"--title={title}"]
+        if mode == "files":
+            cmd.extend(["--multiple", "--separator=\n"])
+        elif mode == "dir":
+            cmd.append("--directory")
+        elif mode == "save":
+            cmd.extend(["--save", "--confirm-overwrite"])
+        if initial_path:
+            cmd.append(f"--filename={initial_path}")
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            return [] if mode == "files" else ""
+        out = res.stdout.strip()
+        return [p for p in out.splitlines() if p.strip()] if mode == "files" else out
+
+    if kdialog:
+        start = initial_path or os.path.expanduser("~")
+        if mode == "files":
+            cmd = [kdialog, "--title", title, "--getopenfilename", start, "--multiple", "--separate-output"]
+        elif mode == "dir":
+            cmd = [kdialog, "--title", title, "--getexistingdirectory", start]
+        elif mode == "save":
+            cmd = [kdialog, "--title", title, "--getsavefilename", start]
+        else:
+            return None
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            return [] if mode == "files" else ""
+        out = res.stdout.strip()
+        return [p for p in out.splitlines() if p.strip()] if mode == "files" else out
+
+    return None
+
+
 def browse_local_files(existing_paths=""):
     """Open a native file dialog to select files."""
     try:
-        import tkinter as tk
-        from tkinter import filedialog
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
 
-        root = tk.Tk()
-        root.withdraw()
-        root.attributes("-topmost", True)
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
 
-        files = filedialog.askopenfilenames(
-            title=_("select_media_title"),
-            filetypes=[
-                (_("media_files_filter"), "*.avi *.flac *.m4a *.mkv *.mov *.mp3 *.mp4 *.ogg *.opus *.wav *.webm"),
-                (_("all_files_filter"), "*.*"),
-            ],
-            parent=root,
-        )
-        root.destroy()
+            files = filedialog.askopenfilenames(
+                title=_("select_media_title"),
+                filetypes=[
+                    (_("media_files_filter"), "*.avi *.flac *.m4a *.mkv *.mov *.mp3 *.mp4 *.ogg *.opus *.wav *.webm"),
+                    (_("all_files_filter"), "*.*"),
+                ],
+                parent=root,
+            )
+            root.destroy()
+        except Exception:
+            files = _linux_native_dialog("files", _("select_media_title"))
+            if files is None:
+                raise
 
         if files:
             new_paths = "\n".join(list(files))
@@ -305,19 +355,23 @@ def browse_local_files(existing_paths=""):
 def browse_local_folders(existing_paths=""):
     """Open a native folder dialog and recursively get all files inside."""
     try:
-        import tkinter as tk
-        from tkinter import filedialog
-        import os
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
 
-        root = tk.Tk()
-        root.withdraw()
-        root.attributes("-topmost", True)
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
 
-        folder = filedialog.askdirectory(
-            title=_("dialog_select_type_title"),
-            parent=root,
-        )
-        root.destroy()
+            folder = filedialog.askdirectory(
+                title=_("dialog_select_type_title"),
+                parent=root,
+            )
+            root.destroy()
+        except Exception:
+            folder = _linux_native_dialog("dir", _("dialog_select_type_title"))
+            if folder is None:
+                raise
 
         if folder:
             SUPPORTED_EXTS = {".avi", ".flac", ".m4a", ".mkv", ".mov", ".mp3", ".mp4", ".ogg", ".opus", ".wav", ".webm"}
@@ -396,8 +450,6 @@ def browse_output_folder(file_paths_text="", current_override=""):
     """Open a folder dialog to choose the output directory.
     Default points to the common root of the selected files."""
     try:
-        import tkinter as tk
-        from tkinter import filedialog
         from pathlib import Path
 
         default_dir = ""
@@ -412,16 +464,28 @@ def browse_output_folder(file_paths_text="", current_override=""):
                 except ValueError:
                     default_dir = str(Path(paths[0]).parent)
 
-        root = tk.Tk()
-        root.withdraw()
-        root.attributes("-topmost", True)
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
 
-        folder = filedialog.askdirectory(
-            title=_("dialog_select_output_folder_title"),
-            initialdir=default_dir or os.path.expanduser("~"),
-            parent=root,
-        )
-        root.destroy()
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+
+            folder = filedialog.askdirectory(
+                title=_("dialog_select_output_folder_title"),
+                initialdir=default_dir or os.path.expanduser("~"),
+                parent=root,
+            )
+            root.destroy()
+        except Exception:
+            folder = _linux_native_dialog(
+                "dir",
+                _("dialog_select_output_folder_title"),
+                initial_path=(default_dir or os.path.expanduser("~")) + os.sep,
+            )
+            if folder is None:
+                raise
 
         if folder:
             return folder
@@ -1493,33 +1557,39 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
             gr.Warning(_("transcript_not_available"))
             return
         
-        # Only import tkinter when needed to avoid issues if not installed or headless
+        # Only import tkinter when needed; fallback to zenity/kdialog on Linux
         try:
-            import tkinter as tk
-            from tkinter import filedialog
             import shutil
-            import os
-            
-            # Create a hidden root window
-            root = tk.Tk()
-            root.withdraw()
-            root.attributes("-topmost", True)
-            
+
             initial_file = os.path.basename(source_path)
-            
-            target_path = filedialog.asksaveasfilename(
-                title=_("save_transcript_title"),
-                initialfile=initial_file,
-                defaultextension=output_format,
-                filetypes=[
-                    (_("markdown_files_filter") if output_format == ".md" else _("text_files_filter"), f"*{output_format}"),
-                    (_("all_files_filter"), "*.*")
-                ],
-                parent=root
-            )
-            
-            root.destroy()
-            
+            try:
+                import tkinter as tk
+                from tkinter import filedialog
+
+                root = tk.Tk()
+                root.withdraw()
+                root.attributes("-topmost", True)
+
+                target_path = filedialog.asksaveasfilename(
+                    title=_("save_transcript_title"),
+                    initialfile=initial_file,
+                    defaultextension=output_format,
+                    filetypes=[
+                        (_("markdown_files_filter") if output_format == ".md" else _("text_files_filter"), f"*{output_format}"),
+                        (_("all_files_filter"), "*.*")
+                    ],
+                    parent=root
+                )
+                root.destroy()
+            except Exception:
+                target_path = _linux_native_dialog(
+                    "save",
+                    _("save_transcript_title"),
+                    initial_path=os.path.join(os.path.dirname(source_path), initial_file),
+                )
+                if target_path is None:
+                    raise
+
             if target_path:
                 shutil.copy2(source_path, target_path)
                 gr.Info(_("successfully_saved").format(target_path))

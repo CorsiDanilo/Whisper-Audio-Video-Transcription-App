@@ -128,9 +128,29 @@ def _create_macos_shortcuts(install_dir: str, app_name: str) -> None:
             os.symlink(executable, portable_alias)
 
 
+def _ensure_linux_png_icon(install_dir: str) -> str:
+    """Return path to logo.png in install_dir, extracting embedded PNG from logo.ico if needed."""
+    png_path = os.path.join(install_dir, "logo.png")
+    if os.path.isfile(png_path):
+        return png_path
+    ico_path = os.path.join(install_dir, "logo.ico")
+    if os.path.isfile(ico_path):
+        try:
+            with open(ico_path, "rb") as fh:
+                raw = fh.read()
+            idx = raw.find(b"\x89PNG\r\n\x1a\n")
+            if idx >= 0:
+                with open(png_path, "wb") as out:
+                    out.write(raw[idx:])
+                return png_path
+        except OSError:
+            pass
+    return ico_path
+
+
 def _create_linux_shortcuts(install_dir: str, app_name: str) -> None:
     executable = os.path.join(install_dir, "Whisper")
-    icon = os.path.join(install_dir, "logo.ico")
+    icon = _ensure_linux_png_icon(install_dir)
     if os.path.isfile(executable):
         os.chmod(executable, os.stat(executable).st_mode | 0o111)
     desktop_entry = (

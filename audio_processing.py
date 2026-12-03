@@ -19,6 +19,18 @@ def bundled_runtime_roots(runtime_dir: Path, system: str) -> tuple[Path, ...]:
     return tuple(roots)
 
 
+def _ensure_executable(path: Path) -> bool:
+    """Return True if *path* is an executable file (adding +x on POSIX when possible)."""
+    if not path.is_file():
+        return False
+    if sys.platform != "win32" and not os.access(path, os.X_OK):
+        try:
+            os.chmod(path, path.stat().st_mode | 0o111)
+        except OSError:
+            return False
+    return sys.platform == "win32" or os.access(path, os.X_OK)
+
+
 def _get_ffmpeg_executable() -> str:
     """Locate system FFmpeg or the bundled copy installed beside the app."""
     configured = os.environ.get("WHISPER_FFMPEG_PATH")
@@ -42,7 +54,7 @@ def _get_ffmpeg_executable() -> str:
             root / "ffmpeg" / "bin" / "ffmpeg.exe",
         ]
         for candidate in candidates:
-            if candidate.is_file():
+            if _ensure_executable(candidate):
                 return str(candidate)
 
         # Static FFmpeg archives contain a versioned directory. Search only below
@@ -50,10 +62,10 @@ def _get_ffmpeg_executable() -> str:
         bundled_root = root / "ffmpeg"
         if bundled_root.is_dir():
             for candidate in bundled_root.rglob("ffmpeg"):
-                if candidate.is_file():
+                if _ensure_executable(candidate):
                     return str(candidate)
             for candidate in bundled_root.rglob("ffmpeg.exe"):
-                if candidate.is_file():
+                if _ensure_executable(candidate):
                     return str(candidate)
 
     return "ffmpeg"

@@ -41,7 +41,7 @@ except ImportError:
     WhisperModel = None
     BatchedInferencePipeline = None
 from config import get_translation as _
-from remote_transcription import transcribe_remote_file
+from remote_transcription import transcribe_remote_file_stream
 from audio_processing import is_video_file, extract_audio_from_video, is_whatsapp_audio_file, convert_whatsapp_audio_to_mp3, is_audio_file, convert_audio_to_mp3
 from security_utils import (
     SecurityError,
@@ -50,6 +50,68 @@ from security_utils import (
     remove_controlled_tree,
     validate_local_media_path,
 )
+
+def _seg_field(seg, key, default=None):
+    return seg.get(key, default) if isinstance(seg, dict) else getattr(seg, key, default)
+
+
+class _SegmentAccumulator:
+    """Incrementally formats local or remote Whisper segments into .txt or .md text."""
+
+    def __init__(self, output_format: str = ".txt", word_timestamps: bool = False):
+        self.output_format = output_format
+        self.word_timestamps = word_timestamps
+        self.prev_end = None
+        self.paragraph_words = []
+        self.paragraphs = []
+        self.raw_chunks = []
+
+    def add(self, segment) -> None:
+        text = (_seg_field(segment, "text", "") or "").strip()
+        if self.output_format == ".md" and not self.word_timestamps:
+            if not text:
+                return
+            seg_start = float(_seg_field(segment, "start", 0.0) or 0.0)
+            seg_end = float(_seg_field(segment, "end", 0.0) or 0.0)
+            start_new = False
+            if self.prev_end is not None and (seg_start - self.prev_end) > 2.0:
+                start_new = True
+            elif len(self.paragraph_words) >= 60 and text[-1] in {".", "?", "!"}:
+                start_new = True
+            if start_new and self.paragraph_words:
+                self.paragraphs.append(" ".join(self.paragraph_words))
+                self.paragraph_words = []
+            self.paragraph_words.append(text)
+            self.prev_end = seg_end
+            return
+
+        if self.word_timestamps:
+            words = _seg_field(segment, "words", None) or []
+            if words:
+                if self.output_format == ".md":
+                    chunk = "\n".join(
+                        f"* **[{float(_seg_field(w, 'start', 0.0)):.2f}s -> {float(_seg_field(w, 'end', 0.0)):.2f}s]** {_seg_field(w, 'word', '')}"
+                        for w in words
+                    ) + "\n"
+                else:
+                    chunk = "\n".join(
+                        f"{float(_seg_field(w, 'start', 0.0)):.2f} -> {float(_seg_field(w, 'end', 0.0)):.2f} {_seg_field(w, 'word', '')}"
+                        for w in words
+                    ) + "\n"
+                self.raw_chunks.append(chunk)
+                return
+
+        if text:
+            self.raw_chunks.append(text + "\n")
+
+    def render(self) -> str:
+        if self.output_format == ".md" and not self.word_timestamps:
+            parts = list(self.paragraphs)
+            if self.paragraph_words:
+                parts.append(" ".join(self.paragraph_words))
+            return "\n\n".join(parts)
+        return "".join(self.raw_chunks)
+
 
 def load_model(model_size, compute_type, device, cpu_threads, num_workers):
     """Load the Whisper model with the specified parameters."""
@@ -167,10 +229,15 @@ def transcribe_file(
                         except Exception as e:
                             logging.warning(f"Could not copy MP3 to output directory: {e}")
 
+                accumulator = _SegmentAccumulator(output_format=output_format, word_timestamps=word_timestamps)
+
                 if backend == "remote":
-                    logging.info(f"Sending {current_file_path} to remote server at {remote_server_url} (/v1/audio/transcriptions)...")
+                    logging.info(f"Sending {current_file_path} to remote server at {remote_server_url}...")
                     yield session_transcription + header + _("progress_uploading_remote"), None, folder_path
-                    raw_text, meta = transcribe_remote_file(
+
+                    final_text = ""
+                    has_segments = False
+                    for event in transcribe_remote_file_stream(
                         current_file_path,
                         server_url=remote_server_url,
                         language=language,
@@ -179,32 +246,25 @@ def transcribe_file(
                         beam_size=beam_size,
                         condition_on_previous_text=condition_on_previous_text,
                         word_timestamps=word_timestamps,
-                    )
-                    accumulated_transcription = raw_text.strip()
-                    if word_timestamps and meta.get("words"):
-                        words_data = meta["words"]
-                        if output_format == ".md":
-                            accumulated_transcription = "\n".join(
-                                f"* **[{w.get('start', 0):.2f}s -> {w.get('end', 0):.2f}s]** {w.get('word', '')}"
-                                for w in words_data
-                            ) + "\n"
-                        else:
-                            accumulated_transcription = "\n".join(
-                                f"{w.get('start', 0):.2f} -> {w.get('end', 0):.2f} {w.get('word', '')}"
-                                for w in words_data
-                            ) + "\n"
-                    elif output_format == ".md" and accumulated_transcription:
-                        words = accumulated_transcription.split()
-                        paragraphs = []
-                        curr_para = []
-                        for w in words:
-                            curr_para.append(w)
-                            if len(curr_para) >= 60 and w and w[-1] in {".", "?", "!"}:
-                                paragraphs.append(" ".join(curr_para))
-                                curr_para = []
-                        if curr_para:
-                            paragraphs.append(" ".join(curr_para))
-                        accumulated_transcription = "\n\n".join(paragraphs) if paragraphs else accumulated_transcription
+                    ):
+                        ev_type = event.get("event")
+                        if ev_type == "started":
+                            yield session_transcription + header + "Queued on remote server (0%)...", None, folder_path
+                        elif ev_type == "status" and not has_segments:
+                            pct = int(round(event.get("progress", 0.0)))
+                            st = event.get("status", "processing")
+                            yield session_transcription + header + f"Remote: {st} ({pct}%)...", None, folder_path
+                        elif ev_type == "segments":
+                            for seg in event.get("segments", []):
+                                accumulator.add(seg)
+                            rendered = accumulator.render()
+                            if rendered:
+                                has_segments = True
+                                yield session_transcription + header + rendered, None, folder_path
+                        elif ev_type == "done":
+                            final_text = (event.get("text") or "").strip()
+
+                    accumulated_transcription = accumulator.render() or final_text
 
                 else:
                     logging.info(f"Transcribing {current_file_path}...")
@@ -221,47 +281,13 @@ def transcribe_file(
                     )
 
                     logging.info("File transcribed successfully, generating transcript...")
-                    accumulated_transcription = ""
-
-                    if output_format == ".md" and not word_timestamps:
-                        # Group segments into paragraphs based on pause length or sentence ending
-                        prev_end = None
-                        paragraph_words = []
-                        paragraphs = []
-                        for segment in segments:
-                            text = segment.text.strip()
-                            if not text:
-                                continue
-                            
-                            start_new = False
-                            if prev_end is not None and (segment.start - prev_end) > 2.0:
-                                start_new = True
-                            elif len(paragraph_words) >= 60 and text[-1] in {".", "?", "!"}:
-                                start_new = True
-                            
-                            if start_new and paragraph_words:
-                                paragraphs.append(" ".join(paragraph_words))
-                                paragraph_words = []
-                            
-                            paragraph_words.append(text)
-                            prev_end = segment.end
-                            
-                            accumulated_transcription = "\n\n".join(paragraphs + [" ".join(paragraph_words)])
-                            yield session_transcription + header + accumulated_transcription, None, folder_path
-                    else:
-                        # Iterate over segments and yield progressively
-                        for segment in segments:
-                            if word_timestamps:
-                                if output_format == ".md":
-                                    chunk = "\n".join(f"* **[{word.start:.2f}s -> {word.end:.2f}s]** {word.word}" for word in segment.words) + "\n"
-                                else:
-                                    chunk = "\n".join(f"{word.start:.2f} -> {word.end:.2f} {word.word}" for word in segment.words) + "\n"
-                            else:
-                                chunk = segment.text + "\n"
-
-                            accumulated_transcription += chunk
+                    for segment in segments:
+                        accumulator.add(segment)
+                        rendered = accumulator.render()
+                        if rendered:
                             # Yield partial result. Output path is None until transcription is complete.
-                            yield session_transcription + header + accumulated_transcription, None, folder_path
+                            yield session_transcription + header + rendered, None, folder_path
+                    accumulated_transcription = accumulator.render()
 
                 logging.info(f"Transcript generated. Saving transcript to folder: {folder_path}...")
                 if output_dir is not None and common_root is not None:

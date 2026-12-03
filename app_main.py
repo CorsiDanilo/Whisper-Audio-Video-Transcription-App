@@ -22,11 +22,13 @@ from splash import AppSplashScreen as _SplashScreen  # noqa: E402
 _splash = _SplashScreen()
 _splash.update_status("init", 5)
 
+if sys.platform == "linux":
+    os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+
 import webview  # noqa: E402
 import threading  # noqa: E402
 import time  # noqa: E402
-import ctypes  # noqa: E402
-from ctypes import wintypes  # noqa: E402
+import logging  # noqa: E402
 import pystray  # noqa: E402
 from PIL import Image  # noqa: E402
 
@@ -34,6 +36,7 @@ _splash.update_status("init", 20)
 
 # Set Windows AppUserModelID so Taskbar displays custom icon instead of Python logo
 if sys.platform == 'win32':
+    import ctypes
     try:
         app_id = 'CorsiDanilo.WhisperUtility.App'
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
@@ -60,6 +63,8 @@ def get_icon_path():
 def apply_window_icon():
     if sys.platform != 'win32':
         return
+    import ctypes
+    from ctypes import wintypes
     icon_path = get_icon_path()
     if not os.path.exists(icon_path):
         return
@@ -119,10 +124,16 @@ def on_show(icon, item):
         window.restore()
 
 def on_quit(icon, item):
-    icon.stop()
-    if webview.windows:
-        webview.windows[0].destroy()
-    sys.exit(0)
+    try:
+        icon.stop()
+    except Exception:
+        pass
+    for win in list(webview.windows):
+        try:
+            win.destroy()
+        except Exception:
+            pass
+    os._exit(0)
 
 def setup_tray():
     icon_path = get_icon_path()
@@ -130,14 +141,17 @@ def setup_tray():
         image = Image.open(icon_path)
     except Exception:
         image = Image.new('RGB', (64, 64), color='white')
-        
-    menu = pystray.Menu(
-        pystray.MenuItem(_('tray_show_hide'), on_show),
-        pystray.MenuItem(_('tray_exit'), on_quit)
-    )
-    
-    icon = pystray.Icon("WhisperApp", image, "Whisper Audio/Video Utility", menu)
-    icon.run()
+
+    try:
+        menu = pystray.Menu(
+            pystray.MenuItem(_('tray_show_hide'), on_show),
+            pystray.MenuItem(_('tray_exit'), on_quit)
+        )
+
+        icon = pystray.Icon("WhisperApp", image, "Whisper Audio/Video Utility", menu)
+        icon.run()
+    except Exception as exc:
+        logging.warning(f"System tray unavailable on this desktop session: {exc}")
 
 from ui import custom_css  # noqa: E402
 
@@ -147,8 +161,9 @@ main.launch(css=custom_css, **get_gradio_launch_kwargs(prevent_thread_lock=True)
 tray_thread = threading.Thread(target=setup_tray, daemon=True)
 tray_thread.start()
 
-icon_thread = threading.Thread(target=delayed_icon_setter, daemon=True)
-icon_thread.start()
+if sys.platform == 'win32':
+    icon_thread = threading.Thread(target=delayed_icon_setter, daemon=True)
+    icon_thread.start()
 
 _splash.update_status("ui", 92)
 _splash.close()

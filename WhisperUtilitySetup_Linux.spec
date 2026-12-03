@@ -5,7 +5,7 @@ a = Analysis(
     ['installer/installer_main.py'],
     pathex=[],
     binaries=[],
-    datas=[('installer/manifest.json', '.'), ('logo.ico', '.')],
+    datas=[('installer/manifest.json', '.'), ('logo.ico', '.'), ('logo.png', '.')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

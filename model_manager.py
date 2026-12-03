@@ -53,26 +53,29 @@ SUPPORTED_MODELS: List[str] = [
 
 def get_hf_cache_dir() -> str:
     """Return the Hugging Face hub cache root directory."""
-    # HF_HOME or HF_HUB_CACHE override; otherwise default ~/.cache/huggingface/hub
-    hf_home = os.environ.get("HF_HOME") or os.environ.get("HF_HUB_CACHE")
+    hf_hub = os.environ.get("HF_HUB_CACHE")
+    if hf_hub:
+        return hf_hub
+    hf_home = os.environ.get("HF_HOME")
     if hf_home:
-        return hf_home
+        return os.path.join(hf_home, "hub")
     return os.path.join(os.path.expanduser("~"), ".cache", "huggingface", "hub")
 
 
 def _model_cache_path(model_name: str) -> str:
     """Return expected Hugging Face cache directory for the given model."""
-    # HF stores models as: models--{owner}--{repo_name}
-    safe_name = model_name.replace(".", "_")  # HF replaces dots with underscores in dir
-    # Try both dot and underscore variants (HF behaviour varies)
-    cache_root = get_hf_cache_dir()
-    # Primary: Systran/faster-whisper-{model_name}  (dots → underscores in dir name)
-    # HF hub stores as: models--Systran--faster-whisper-{model}
-    # where the model part uses the original name but dots become underscores in the folder
-    candidates = [
-        os.path.join(cache_root, f"models--{_HF_REPO_OWNER}--{_HF_MODEL_PREFIX}-{model_name}"),
-        os.path.join(cache_root, f"models--{_HF_REPO_OWNER}--{_HF_MODEL_PREFIX}-{safe_name}"),
-    ]
+    # HF stores models as: models--{owner}--{repo_name} (dots -> underscores in some versions)
+    safe_name = model_name.replace(".", "_")
+    roots = [get_hf_cache_dir()]
+    hf_home = os.environ.get("HF_HOME")
+    if hf_home and hf_home not in roots:
+        roots.append(hf_home)
+
+    candidates = []
+    for cache_root in roots:
+        candidates.append(os.path.join(cache_root, f"models--{_HF_REPO_OWNER}--{_HF_MODEL_PREFIX}-{model_name}"))
+        candidates.append(os.path.join(cache_root, f"models--{_HF_REPO_OWNER}--{_HF_MODEL_PREFIX}-{safe_name}"))
+
     for c in candidates:
         if os.path.isdir(c):
             return c

@@ -9,6 +9,7 @@ ENV PYTHONUNBUFFERED=1
 
 # Gradio server binding — 0.0.0.0 makes it reachable outside the container
 ENV WHISPER_GRADIO_SERVER_NAME=0.0.0.0
+ENV WHISPER_CONFIG_DIR=/app/config
 
 # Install system dependencies & ffmpeg
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -33,8 +34,8 @@ RUN uv pip install --system -r requirements_docker_gpu.txt
 # Copy application source code
 COPY . .
 
-# Create outputs directory
-RUN mkdir -p /app/outputs
+# Create outputs and config directories
+RUN mkdir -p /app/outputs /app/config
 
 # Expose Gradio port
 EXPOSE 7860
