@@ -5,7 +5,6 @@ import sys
 import yaml
 from security_utils import (
     SecurityError,
-    build_output_path_in_dir,
     cleanup_temp_storage,
     configure_gradio_temp_dir,
     validate_controlled_transcript_path,
@@ -17,7 +16,7 @@ configure_gradio_temp_dir()
 import gradio as gr  # noqa: E402
 from transcription import transcribe_file  # noqa: E402
 from config import load_default_values, load_default_config, get_gemini_api_key, get_translation as _  # noqa: E402
-from llms import query_gemini, list_ollama_models, list_lmstudio_models, list_custom_models, get_sorted_gemini_models  # noqa: E402
+from llms import query_gemini, list_custom_models, get_sorted_gemini_models  # noqa: E402
 from config import setup_logging  # noqa: E402
 from updater import check_for_updates, launch_installer_update, CURRENT_VERSION  # noqa: E402
 from remote_transcription import (  # noqa: E402
@@ -376,7 +375,7 @@ def browse_local_folders(existing_paths=""):
         if folder:
             SUPPORTED_EXTS = {".avi", ".flac", ".m4a", ".mkv", ".mov", ".mp3", ".mp4", ".ogg", ".opus", ".wav", ".webm"}
             expanded_paths = []
-            for root_dir, dirs, files in os.walk(folder):
+            for root_dir, _dirs, files in os.walk(folder):
                 for f in files:
                     ext = os.path.splitext(f)[1].lower()
                     if ext in SUPPORTED_EXTS:
@@ -678,10 +677,10 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
                         word_timestamps = gr.Checkbox(value=default_config_values["word_timestamps"], label=_("word_timestamps_label"))
 
                 # Core configurations (model, compute_type, language - present on both local and server)
-                _model_choices = _init_remote_choices if (_init_is_remote and _init_remote_choices) else default_values['configurations']['models']
-                _model_val = _init_remote_active if (_init_is_remote and _init_remote_active) else default_config_values["whisper_model"]
+                _model_choices = default_values['configurations']['models']
+                _model_val = default_config_values["whisper_model"]
                 _compute_choices = ["int8", "float16", "auto"] if _init_is_remote else default_values['configurations']['compute_types']
-                _compute_val = _init_remote_compute if _init_is_remote else default_config_values["compute_type"]
+                _compute_val = default_config_values["compute_type"]
 
                 with gr.Row():
                     whisper_model = gr.Dropdown(
@@ -847,11 +846,7 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
                         test_custom_conn_btn = gr.Button(_("test_connection_btn"), variant="secondary", scale=1)
 
                     saved_custom_model = default_config_values.get("custom_llm_model", "")
-                    init_custom_status = (
-                        f"🟢 {_('custom_llm_status_connected').format(count=1)} (`{saved_custom_model}`)"
-                        if saved_custom_model
-                        else _("custom_llm_status_waiting")
-                    )
+                    init_custom_status = _("custom_llm_status_waiting")
                     custom_llm_status = gr.Markdown(init_custom_status)
                     _custom_choices = [saved_custom_model] if saved_custom_model else []
                     custom_llm_model = gr.Dropdown(
@@ -1452,7 +1447,7 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
         expanded_paths = []
         for p in raw_paths:
             if os.path.isdir(p):
-                for root_dir, dirs, files in os.walk(p):
+                for root_dir, _dirs, files in os.walk(p):
                     for f in files:
                         ext = os.path.splitext(f)[1].lower()
                         if ext in SUPPORTED_EXTS:
@@ -1476,10 +1471,8 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
                 return
 
         # Compute timestamped output directory
-        from pathlib import Path
         common_root, output_dir, timestamp_str = _compute_output_dir(expanded_paths, output_dir_override or "")
 
-        session_transcription = ""
         last_output_path = None
 
         progress_desc = _("progress_uploading_remote") if is_remote else _("progress_loading_whisper")

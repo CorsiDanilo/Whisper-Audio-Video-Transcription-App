@@ -663,7 +663,7 @@ class InstallerWizard(tk.Tk):
             if command[0] == "open" or os.path.exists(command[0]):
                 subprocess.Popen(command, cwd=self.install_dir.get())
             elif os.path.exists(bat):
-                subprocess.Popen([bat], shell=True, cwd=self.install_dir.get())
+                subprocess.Popen(["cmd", "/c", bat], cwd=self.install_dir.get())
         self.destroy()
 
     @staticmethod

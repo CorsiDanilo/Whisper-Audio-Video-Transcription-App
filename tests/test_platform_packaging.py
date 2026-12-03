@@ -1,13 +1,14 @@
 import os
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from audio_processing import bundled_runtime_roots
 from installer.gui import InstallerWizard
 from installer.manifest import Manifest
 from installer.platform_checks import missing_linux_runtime_dependencies
-from installer.shortcut_manager import create_uninstaller
+from installer.shortcut_manager import _ensure_linux_png_icon, create_shortcuts, create_uninstaller
 from tools import build_release
 
 
@@ -143,6 +144,73 @@ class PlatformPackagingTests(unittest.TestCase):
                 )
             )
             self.assertTrue(os.access(script, os.X_OK))
+
+    def test_linux_shortcut_resolves_internal_png_and_sets_startup_wm_class(self):
+        with TemporaryDirectory() as install_dir, TemporaryDirectory() as fake_home:
+            internal_dir = Path(install_dir, "_internal")
+            internal_dir.mkdir()
+            Path(internal_dir, "logo.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
+            Path(install_dir, "Whisper").write_text("", encoding="utf-8")
+
+            with patch.dict(os.environ, {"HOME": fake_home}):
+                icon_path = _ensure_linux_png_icon(install_dir)
+                create_shortcuts(install_dir, "linux")
+
+            self.assertEqual(icon_path, str(Path(install_dir, "logo.png")))
+            self.assertTrue(Path(install_dir, "logo.png").is_file())
+            desktop_file = Path(fake_home, ".local", "share", "applications", "whisper-utility.desktop")
+            content = desktop_file.read_text(encoding="utf-8")
+            self.assertIn(f"Icon={Path(install_dir, 'logo.png')}\n", content)
+            self.assertIn("StartupWMClass=whisper-utility\n", content)
+
+    def test_app_main_configures_linux_prgname_and_window_icon(self):
+        app_main = Path("app_main.py").read_text(encoding="utf-8")
+
+        self.assertIn('GLib.set_prgname("whisper-utility")', app_main)
+        self.assertIn("start_kwargs['icon'] = linux_icon", app_main)
+        self.assertIn("_ensure_linux_desktop_entry()", app_main)
+        self.assertIn("icon.run_detached()", app_main)
+
+    def test_ensure_linux_desktop_entry_creates_and_preserves_valid_entries(self):
+        import ast
+
+        source = Path("app_main.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        fn_node = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_ensure_linux_desktop_entry"
+        )
+        ns = {"os": os, "sys": type("FakeSys", (), {"platform": "linux", "frozen": True})()}
+        exec(compile(ast.Module(body=[fn_node], type_ignores=[]), "app_main.py", "exec"), ns)
+        ensure_fn = ns["_ensure_linux_desktop_entry"]
+
+        with TemporaryDirectory() as tmp:
+            exe = Path(tmp, "Whisper")
+            exe.write_text("", encoding="utf-8")
+            icon = Path(tmp, "logo.png")
+            icon.write_bytes(b"\x89PNG\r\n\x1a\n")
+            apps_dir = Path(tmp, "applications")
+
+            ensure_fn(executable=str(exe), icon_path=str(icon), apps_dir=str(apps_dir))
+            desktop = apps_dir / "whisper-utility.desktop"
+            self.assertTrue(desktop.is_file())
+            content = desktop.read_text(encoding="utf-8")
+            self.assertIn(f'Exec="{exe}"\n', content)
+            self.assertIn(f"Icon={icon}\n", content)
+            self.assertIn("StartupWMClass=whisper-utility\n", content)
+
+            # Valid existing entry should be preserved
+            other_exe = Path(tmp, "OtherWhisper")
+            other_exe.write_text("", encoding="utf-8")
+            desktop.write_text(f'[Desktop Entry]\nExec="{other_exe}"\n', encoding="utf-8")
+            ensure_fn(executable=str(exe), icon_path=str(icon), apps_dir=str(apps_dir))
+            self.assertIn(f'Exec="{other_exe}"\n', desktop.read_text(encoding="utf-8"))
+
+            # Stale entry pointing to missing executable should be refreshed
+            other_exe.unlink()
+            ensure_fn(executable=str(exe), icon_path=str(icon), apps_dir=str(apps_dir))
+            self.assertIn(f'Exec="{exe}"\n', desktop.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

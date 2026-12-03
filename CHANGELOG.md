@@ -1,5 +1,19 @@
 # Changelog
 
+## [3.5.0] - 2026-12-03
+
+### Added
+
+* Streaming remote Whisper transcription segments in `remote_transcription.py` and `transcription.py`.
+* Linux desktop/taskbar icon integration (`GLib` app ID `whisper-utility`, `logo.png` window/tray icon, automatic `.desktop` registration on standalone runs, and `StartupWMClass=whisper-utility`).
+
+### Fixed
+
+* `ui.py` startup `NameError` when `transcription_backend` is configured as `remote`.
+* Custom OpenAI-compatible LLM panel showing a false `Connected` state with duplicate icon on startup.
+* Linux `pystray` vs `pywebview` `GLib.MainContext` race condition preventing the main window from opening intermittently.
+* Missing `validate_file_size` helper in `security_utils.py` and `shell=True` in Windows `.bat` installer launch.
+
 ## [3.4.0] - 2026-10-23
 
 ### Added

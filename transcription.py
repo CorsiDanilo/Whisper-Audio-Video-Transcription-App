@@ -31,7 +31,7 @@ if sys.platform == "win32":
                     pass
 
 try:
-    import torch
+    import torch  # noqa: F401 - preload torch CUDA DLLs before faster_whisper
 except ImportError:
     pass
 

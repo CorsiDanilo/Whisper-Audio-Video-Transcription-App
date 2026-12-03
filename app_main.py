@@ -51,14 +51,22 @@ _splash.update_status("server", 60)
 
 from security_utils import get_gradio_launch_kwargs  # noqa: E402
 
-def get_icon_path():
+def get_icon_path(filename: str = "logo.ico") -> str:
+    candidates = []
     if hasattr(sys, '_MEIPASS'):
-        return os.path.join(sys._MEIPASS, 'logo.ico')
+        candidates.append(os.path.join(sys._MEIPASS, filename))
     script_dir = os.path.dirname(os.path.abspath(__file__))
-    icon_rel = os.path.join(script_dir, 'logo.ico')
-    if os.path.exists(icon_rel):
-        return icon_rel
-    return os.path.abspath('logo.ico')
+    candidates.append(os.path.join(script_dir, filename))
+    exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+    candidates.extend([
+        os.path.join(exe_dir, filename),
+        os.path.join(exe_dir, "_internal", filename),
+        os.path.abspath(filename),
+    ])
+    for candidate in candidates:
+        if os.path.exists(candidate):
+            return candidate
+    return candidates[-1]
 
 def apply_window_icon():
     if sys.platform != 'win32':
@@ -113,7 +121,7 @@ def apply_window_icon():
 
 def delayed_icon_setter():
     # Retry applying icon as the webview window initializes
-    for attempt in range(8):
+    for _attempt in range(8):
         time.sleep(0.5)
         apply_window_icon()
 
@@ -136,7 +144,10 @@ def on_quit(icon, item):
     os._exit(0)
 
 def setup_tray():
-    icon_path = get_icon_path()
+    icon_name = 'logo.png' if sys.platform == 'linux' else 'logo.ico'
+    icon_path = get_icon_path(icon_name)
+    if not os.path.exists(icon_path) and icon_name != 'logo.ico':
+        icon_path = get_icon_path('logo.ico')
     try:
         image = Image.open(icon_path)
     except Exception:
@@ -149,17 +160,86 @@ def setup_tray():
         )
 
         icon = pystray.Icon("WhisperApp", image, "Whisper Audio/Video Utility", menu)
+        if sys.platform == 'linux':
+            try:
+                # Share the main thread's GLib MainContext with pywebview's Gtk.Application
+                icon.run_detached()
+                return
+            except NotImplementedError:
+                threading.Thread(target=icon.run, daemon=True).start()
+                return
         icon.run()
     except Exception as exc:
         logging.warning(f"System tray unavailable on this desktop session: {exc}")
 
+def _ensure_linux_desktop_entry(
+    executable: str | None = None,
+    icon_path: str | None = None,
+    apps_dir: str | None = None,
+) -> None:
+    """Register a user .desktop entry for frozen Linux runs so Wayland docks resolve the icon."""
+    if sys.platform != "linux" or not getattr(sys, "frozen", False):
+        return
+    exe_path = os.path.abspath(executable or sys.executable)
+    target_apps_dir = apps_dir or os.path.expanduser("~/.local/share/applications")
+    entry_path = os.path.join(target_apps_dir, "whisper-utility.desktop")
+
+    if os.path.isfile(entry_path):
+        try:
+            with open(entry_path, encoding="utf-8") as fh:
+                for line in fh:
+                    if line.startswith("Exec="):
+                        existing_exec = line.split("=", 1)[1].strip().strip('"').strip("'")
+                        if existing_exec and os.path.exists(existing_exec):
+                            return
+                        break
+        except OSError:
+            pass
+
+    resolved_icon = icon_path or get_icon_path("logo.png")
+    if not os.path.exists(resolved_icon):
+        return
+
+    try:
+        os.makedirs(target_apps_dir, exist_ok=True)
+        install_dir = os.path.dirname(exe_path)
+        desktop_entry = (
+            "[Desktop Entry]\n"
+            "Name=Whisper Utility\n"
+            f'Exec="{exe_path}"\n'
+            f"Icon={os.path.abspath(resolved_icon)}\n"
+            f"Path={install_dir}\n"
+            "Type=Application\n"
+            "Terminal=false\n"
+            "StartupWMClass=whisper-utility\n"
+            "Categories=AudioVideo;Utility;\n"
+        )
+        with open(entry_path, "w", encoding="utf-8") as fh:
+            fh.write(desktop_entry)
+        os.chmod(entry_path, 0o755)
+    except OSError:
+        pass
+
+
 from ui import custom_css  # noqa: E402
+
+if sys.platform == 'linux':
+    try:
+        from gi.repository import GLib
+        GLib.set_prgname("whisper-utility")
+        GLib.set_application_name("Whisper Utility")
+    except Exception:
+        pass
+    _ensure_linux_desktop_entry()
 
 _splash.update_status("server", 75)
 main.launch(css=custom_css, **get_gradio_launch_kwargs(prevent_thread_lock=True))
 
-tray_thread = threading.Thread(target=setup_tray, daemon=True)
-tray_thread.start()
+if sys.platform == 'linux':
+    setup_tray()
+else:
+    tray_thread = threading.Thread(target=setup_tray, daemon=True)
+    tray_thread.start()
 
 if sys.platform == 'win32':
     icon_thread = threading.Thread(target=delayed_icon_setter, daemon=True)
@@ -169,4 +249,9 @@ _splash.update_status("ui", 92)
 _splash.close()
 
 window = webview.create_window("🎙️ Whisper Audio/Video Transcription App", main.local_url, width=1280, height=1280)
-webview.start()
+start_kwargs = {}
+if sys.platform == 'linux':
+    linux_icon = get_icon_path('logo.png')
+    if os.path.exists(linux_icon):
+        start_kwargs['icon'] = linux_icon
+webview.start(**start_kwargs)

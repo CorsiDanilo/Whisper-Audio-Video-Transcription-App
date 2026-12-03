@@ -129,23 +129,41 @@ def _create_macos_shortcuts(install_dir: str, app_name: str) -> None:
 
 
 def _ensure_linux_png_icon(install_dir: str) -> str:
-    """Return path to logo.png in install_dir, extracting embedded PNG from logo.ico if needed."""
+    """Return path to logo.png in install_dir, copying or extracting from bundled assets if needed."""
+    import shutil
+
     png_path = os.path.join(install_dir, "logo.png")
     if os.path.isfile(png_path):
         return png_path
-    ico_path = os.path.join(install_dir, "logo.ico")
-    if os.path.isfile(ico_path):
-        try:
-            with open(ico_path, "rb") as fh:
-                raw = fh.read()
-            idx = raw.find(b"\x89PNG\r\n\x1a\n")
-            if idx >= 0:
-                with open(png_path, "wb") as out:
-                    out.write(raw[idx:])
+
+    png_candidates = [os.path.join(install_dir, "_internal", "logo.png")]
+    if hasattr(sys, "_MEIPASS"):
+        png_candidates.append(os.path.join(sys._MEIPASS, "logo.png"))
+    for candidate in png_candidates:
+        if os.path.isfile(candidate):
+            try:
+                shutil.copy2(candidate, png_path)
                 return png_path
-        except OSError:
-            pass
-    return ico_path
+            except OSError:
+                return candidate
+
+    ico_candidates = [
+        os.path.join(install_dir, "logo.ico"),
+        os.path.join(install_dir, "_internal", "logo.ico"),
+    ]
+    for ico_path in ico_candidates:
+        if os.path.isfile(ico_path):
+            try:
+                with open(ico_path, "rb") as fh:
+                    raw = fh.read()
+                idx = raw.find(b"\x89PNG\r\n\x1a\n")
+                if idx >= 0:
+                    with open(png_path, "wb") as out:
+                        out.write(raw[idx:])
+                    return png_path
+            except OSError:
+                pass
+    return png_path
 
 
 def _create_linux_shortcuts(install_dir: str, app_name: str) -> None:
@@ -161,6 +179,7 @@ def _create_linux_shortcuts(install_dir: str, app_name: str) -> None:
         f"Path={install_dir}\n"
         "Type=Application\n"
         "Terminal=false\n"
+        "StartupWMClass=whisper-utility\n"
         "Categories=AudioVideo;Utility;\n"
     )
     apps_dir = os.path.expanduser("~/.local/share/applications")

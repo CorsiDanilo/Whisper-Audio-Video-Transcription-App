@@ -1,7 +1,6 @@
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 from pathlib import Path
 
@@ -121,6 +120,18 @@ def validate_extension(path, allowed_extensions):
         allowed = ", ".join(sorted(allowed_extensions))
         raise SecurityError(f"Unsupported file extension. Allowed extensions: {allowed}.")
     return suffix
+
+
+def validate_file_size(path, max_bytes):
+    resolved = Path(path)
+    if not resolved.is_file():
+        raise SecurityError("File does not exist.")
+    size = resolved.stat().st_size
+    if size <= 0:
+        raise SecurityError("Uploaded file is empty.")
+    if size > max_bytes:
+        raise SecurityError("Uploaded file is too large.")
+    return size
 
 
 
