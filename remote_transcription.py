@@ -322,10 +322,11 @@ def transcribe_remote_file_stream(
     word_timestamps: bool = False,
     timeout: int = DEFAULT_TIMEOUT_TRANSCRIBE,
     poll_interval: float = 1.5,
+    job_ref: Optional[Dict[str, str]] = None,
 ) -> Generator[Dict[str, Any], None, None]:
     """Upload audio to /api/transcribe/jobs and stream incremental segments via polling.
     Falls back to /v1/audio/transcriptions if the server does not expose async jobs.
-    Cancels the remote job automatically if the caller stops consuming (e.g. GeneratorExit).
+    Does not auto-cancel on client disconnect/SSE timeout; callers cancel explicitly via cancel_remote_job().
     """
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File audio non trovato: {file_path}")
@@ -386,72 +387,73 @@ def transcribe_remote_file_stream(
         raise RuntimeError(f"Errore dal server remoto ({resp.status_code}): {err_detail}")
 
     job_id = resp.json()["job_id"]
+    if job_ref is not None:
+        job_ref["server_url"] = clean_url
+        job_ref["job_id"] = job_id
     yield {"event": "started", "job_id": job_id}
 
     next_index = 0
-    finished = False
     started_at = time.time()
     poll_url = f"{clean_url}/api/transcribe/jobs/{job_id}"
     consecutive_poll_errors = 0
 
-    try:
-        while True:
-            if (time.time() - started_at) > timeout:
-                raise TimeoutError(f"Timeout trascrizione remota dopo {timeout}s (job {job_id}).")
+    while True:
+        if (time.time() - started_at) > timeout:
+            raise TimeoutError(f"Timeout trascrizione remota dopo {timeout}s (job {job_id}).")
 
-            try:
-                poll_resp = requests.get(
-                    poll_url,
-                    params={"after": next_index},
-                    timeout=DEFAULT_TIMEOUT_CONNECT * 2,
-                )
-                consecutive_poll_errors = 0
-            except requests.exceptions.RequestException as poll_err:
-                consecutive_poll_errors += 1
-                if consecutive_poll_errors >= 4:
-                    raise RuntimeError(f"Connessione persa durante il polling del job {job_id}: {poll_err}") from poll_err
-                time.sleep(poll_interval)
-                continue
-
-            if poll_resp.status_code != 200:
-                raise RuntimeError(f"Errore polling job {job_id} ({poll_resp.status_code}): {poll_resp.text[:200]}")
-
-            job_data = poll_resp.json()
-            status = job_data.get("status", "processing")
-            new_segments = job_data.get("segments") or []
-
-            if new_segments:
-                next_index = job_data.get("next_index", next_index + len(new_segments))
-                yield {
-                    "event": "segments",
-                    "segments": new_segments,
-                    "progress": float(job_data.get("progress") or 0.0),
-                    "duration": float(job_data.get("duration") or 0.0),
-                    "processed_sec": float(job_data.get("processed_sec") or 0.0),
-                    "status": status,
-                }
-            elif status in ("queued", "processing", "cancelling"):
-                yield {
-                    "event": "status",
-                    "status": status,
-                    "progress": float(job_data.get("progress") or 0.0),
-                    "duration": float(job_data.get("duration") or 0.0),
-                    "processed_sec": float(job_data.get("processed_sec") or 0.0),
-                }
-
-            if status == "completed":
-                finished = True
-                yield {"event": "done", "text": job_data.get("text") or "", "metadata": job_data}
-                return
-            if status == "cancelled":
-                finished = True
-                raise RuntimeError("Trascrizione annullata sul server remoto.")
-            if status == "error":
-                finished = True
-                raise RuntimeError(job_data.get("error") or "Errore trascrizione sul server remoto.")
-
+        try:
+            poll_resp = requests.get(
+                poll_url,
+                params={"after": next_index},
+                timeout=DEFAULT_TIMEOUT_CONNECT * 2,
+            )
+            consecutive_poll_errors = 0
+        except requests.exceptions.RequestException as poll_err:
+            consecutive_poll_errors += 1
+            if consecutive_poll_errors >= 15:
+                raise RuntimeError(f"Connessione persa durante il polling del job {job_id}: {poll_err}") from poll_err
             time.sleep(poll_interval)
-    finally:
-        if not finished:
-            cancel_remote_job(clean_url, job_id)
+            continue
+
+        if poll_resp.status_code != 200:
+            raise RuntimeError(f"Errore polling job {job_id} ({poll_resp.status_code}): {poll_resp.text[:200]}")
+
+        job_data = poll_resp.json()
+        status = job_data.get("status", "processing")
+        new_segments = job_data.get("segments") or []
+
+        if new_segments:
+            next_index = job_data.get("next_index", next_index + len(new_segments))
+            yield {
+                "event": "segments",
+                "segments": new_segments,
+                "progress": float(job_data.get("progress") or 0.0),
+                "duration": float(job_data.get("duration") or 0.0),
+                "processed_sec": float(job_data.get("processed_sec") or 0.0),
+                "status": status,
+            }
+        elif status in ("queued", "processing", "cancelling"):
+            yield {
+                "event": "status",
+                "status": status,
+                "progress": float(job_data.get("progress") or 0.0),
+                "duration": float(job_data.get("duration") or 0.0),
+                "processed_sec": float(job_data.get("processed_sec") or 0.0),
+            }
+
+        if status == "completed":
+            if job_ref is not None:
+                job_ref.pop("job_id", None)
+            yield {"event": "done", "text": job_data.get("text") or "", "metadata": job_data}
+            return
+        if status == "cancelled":
+            if job_ref is not None:
+                job_ref.pop("job_id", None)
+            raise RuntimeError("Trascrizione annullata sul server remoto.")
+        if status == "error":
+            if job_ref is not None:
+                job_ref.pop("job_id", None)
+            raise RuntimeError(job_data.get("error") or "Errore trascrizione sul server remoto.")
+
+        time.sleep(poll_interval)
 

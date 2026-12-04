@@ -43,7 +43,7 @@ graph TD
     end
 
     subgraph "Remote Processing Service"
-        RemoteTrans -->|REST API /v1/audio/transcriptions| RemoteServer[Whisper STT Server]
+        RemoteTrans -->|REST API /api/transcribe/jobs & /v1/audio/transcriptions| RemoteServer[Whisper STT Server]
     end
     
     subgraph "LLM Services"
@@ -63,7 +63,7 @@ graph TD
 | `app_main.py` | Entry point for the PyInstaller executable. |
 | `ui.py` | Gradio interface definition, backend toggling, and event handling. |
 | `transcription.py` | Local Faster-Whisper model loading and inference execution. |
-| `remote_transcription.py` | Remote Whisper STT REST client (model switching, health, transcription). |
+| `remote_transcription.py` | Remote Whisper STT REST client (streaming async jobs, explicit job cancellation, model switching, health, fallback transcription). |
 | `audio_processing.py` | File conversion logic (FFmpeg wrappers). |
 | `llms.py` | API communication with Gemini, Ollama, and LM Studio. |
 | `config.py` | YAML configuration loading and logging setup. |

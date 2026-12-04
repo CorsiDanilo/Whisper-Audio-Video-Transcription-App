@@ -1,5 +1,6 @@
 import os
 import sys
+import time
 import logging
 import signal
 
@@ -143,6 +144,7 @@ def transcribe_file(
     backend="local",
     remote_server_url="http://192.168.1.32:8088",
     initial_prompt: str = "",
+    remote_job_ref=None,
 ):
     """
     Transcribe the provided files:
@@ -237,6 +239,7 @@ def transcribe_file(
 
                     final_text = ""
                     has_segments = False
+                    last_yield_time = time.time()
                     for event in transcribe_remote_file_stream(
                         current_file_path,
                         server_url=remote_server_url,
@@ -246,20 +249,29 @@ def transcribe_file(
                         beam_size=beam_size,
                         condition_on_previous_text=condition_on_previous_text,
                         word_timestamps=word_timestamps,
+                        job_ref=remote_job_ref,
                     ):
                         ev_type = event.get("event")
                         if ev_type == "started":
+                            last_yield_time = time.time()
                             yield session_transcription + header + "Queued on remote server (0%)...", None, folder_path
-                        elif ev_type == "status" and not has_segments:
-                            pct = int(round(event.get("progress", 0.0)))
-                            st = event.get("status", "processing")
-                            yield session_transcription + header + f"Remote: {st} ({pct}%)...", None, folder_path
+                        elif ev_type == "status":
+                            if not has_segments:
+                                pct = int(round(event.get("progress", 0.0)))
+                                st = event.get("status", "processing")
+                                last_yield_time = time.time()
+                                yield session_transcription + header + f"Remote: {st} ({pct}%)...", None, folder_path
+                            elif (time.time() - last_yield_time) >= 10.0:
+                                # Keep Gradio SSE stream alive during slow segments or long silent audio gaps
+                                last_yield_time = time.time()
+                                yield session_transcription + header + accumulator.render(), None, folder_path
                         elif ev_type == "segments":
                             for seg in event.get("segments", []):
                                 accumulator.add(seg)
                             rendered = accumulator.render()
                             if rendered:
                                 has_segments = True
+                                last_yield_time = time.time()
                                 yield session_transcription + header + rendered, None, folder_path
                         elif ev_type == "done":
                             final_text = (event.get("text") or "").strip()

@@ -13,6 +13,7 @@
 * Custom OpenAI-compatible LLM panel showing a false `Connected` state with duplicate icon on startup.
 * Linux `pystray` vs `pywebview` `GLib.MainContext` race condition preventing the main window from opening intermittently.
 * Missing `validate_file_size` helper in `security_utils.py` and `shell=True` in Windows `.bat` installer launch.
+* Remote transcription streaming jobs being automatically cancelled on Gradio SSE/WebView idle timeouts (~180s): removed implicit `cancel_remote_job` from `finally:`, added a 10s keep-alive heartbeat yield in `transcription.py`, raised poll transient retry tolerance to 15, and tied `cancel_remote_job` strictly to explicit Stop button clicks in `ui.py`.
 
 ## [3.4.0] - 2026-10-23
 

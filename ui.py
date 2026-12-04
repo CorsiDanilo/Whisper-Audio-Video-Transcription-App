@@ -20,6 +20,7 @@ from llms import query_gemini, list_custom_models, get_sorted_gemini_models  # n
 from config import setup_logging  # noqa: E402
 from updater import check_for_updates, launch_installer_update, CURRENT_VERSION  # noqa: E402
 from remote_transcription import (  # noqa: E402
+    cancel_remote_job,
     check_server_health,
     fetch_remote_models,
     fetch_remote_settings,
@@ -767,6 +768,7 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
                 output_text = gr.Markdown(_("transcription_placeholder"), container=True, line_breaks=True, elem_classes="scrollable-markdown")
 
             transcript_file_path = gr.State()
+            active_remote_job = gr.State({})
             save_transcript_button = gr.Button(_("save_transcript_as"), variant="primary", visible=False)
             with gr.Row():
                 transcribe_button = gr.Button(_("transcribe_btn"), variant="secondary")
@@ -1430,10 +1432,13 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
         ]
     ).then(fn=lambda: False, inputs=[], outputs=[fix_text_mode])
 
-    def transcribe_wrapper(file_paths_text, device, cpu_threads, num_workers, language, whisper_model, compute_type, temperature, beam_size, batch_size, condition_on_previous_text, word_timestamps, output_format=".txt", output_dir_override="", backend_choice=None, remote_url="http://192.168.1.32:8088", initial_prompt="", progress=gr.Progress(track_tqdm=False)):
+    def transcribe_wrapper(file_paths_text, device, cpu_threads, num_workers, language, whisper_model, compute_type, temperature, beam_size, batch_size, condition_on_previous_text, word_timestamps, output_format=".txt", output_dir_override="", backend_choice=None, remote_url="http://192.168.1.32:8088", initial_prompt="", remote_job_ref=None, progress=gr.Progress(track_tqdm=False)):
         if not file_paths_text or not file_paths_text.strip():
             yield _("invalid_file").format("No file selected"), None, gr.update(visible=False), gr.update(visible=False), gr.update()
             return
+
+        if isinstance(remote_job_ref, dict):
+            remote_job_ref.clear()
 
         is_remote = (backend_choice == _("backend_remote") or backend_choice == "remote")
         backend_val = "remote" if is_remote else "local"
@@ -1484,6 +1489,7 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
             output_format, output_dir=output_dir, common_root=common_root,
             backend=backend_val, remote_server_url=remote_url,
             initial_prompt=initial_prompt,
+            remote_job_ref=remote_job_ref,
         ):
             if output_path:
                 last_output_path = output_path
@@ -1502,6 +1508,15 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
             except Exception as e:
                 logging.error(f"Error saving combined transcription: {e}", exc_info=True)
 
+    def on_stop_transcription(remote_job_ref):
+        if isinstance(remote_job_ref, dict):
+            job_id = remote_job_ref.get("job_id")
+            server_url = remote_job_ref.get("server_url")
+            if job_id and server_url:
+                cancel_remote_job(server_url, job_id)
+            remote_job_ref.clear()
+        return gr.update(visible=True), gr.update(visible=False), _("status_interrupted")
+
     proc_start = transcribe_button.click(
         fn=lambda: (gr.update(visible=False), gr.update(visible=True), _("status_transcribing")),
         inputs=[],
@@ -1509,7 +1524,7 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
     )
     proc_event = proc_start.then(
         fn=transcribe_wrapper,
-        inputs=[file_path_input, device, cpu_threads, num_workers, language, whisper_model, compute_type, temperature, beam_size, batch_size, condition_on_previous_text, word_timestamps, output_format, output_dir_display, transcription_backend, remote_server_url, initial_prompt],
+        inputs=[file_path_input, device, cpu_threads, num_workers, language, whisper_model, compute_type, temperature, beam_size, batch_size, condition_on_previous_text, word_timestamps, output_format, output_dir_display, transcription_backend, remote_server_url, initial_prompt, active_remote_job],
         outputs=[output_text, transcript_file_path, save_transcript_button, submit_query_button, file_path_input],
         stream_every=0.1
     )
@@ -1527,8 +1542,8 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
         js="() => { playCompletionSound(); }"
     )
     stop_transcribe_btn.click(
-        fn=lambda: (gr.update(visible=True), gr.update(visible=False), _("status_interrupted")),
-        inputs=[],
+        fn=on_stop_transcription,
+        inputs=[active_remote_job],
         outputs=[transcribe_button, stop_transcribe_btn, status_badge],
         cancels=[proc_event]
     )

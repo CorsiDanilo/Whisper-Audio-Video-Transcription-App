@@ -121,7 +121,10 @@ When `transcription_backend` is set to `remote`, the client relies on `remote_tr
 
 ```mermaid
 graph LR
-    Client[Whisper Utility UI] -->|POST /v1/audio/transcriptions| Server[Whisper STT Server]
+    Client[Whisper Utility UI] -->|POST /api/transcribe/jobs| Server[Whisper STT Server]
+    Client -->|GET /api/transcribe/jobs/job_id| Server
+    Client -->|POST /api/transcribe/jobs/job_id/cancel| Server
+    Client -->|POST /v1/audio/transcriptions fallback| Server
     Client -->|GET /health| Server
     Client -->|GET /api/models| Server
     Client -->|POST /api/models/load| Server
@@ -132,7 +135,10 @@ graph LR
 | `/health` | `GET` | Health check returning active model, compute type, device, and server status. |
 | `/api/models` | `GET` | Lists available models, active model, and whether models are cached/downloaded on the server. |
 | `/api/models/load` | `POST` | Hot-swaps the active model in server memory and re-quantizes compute precision. |
-| `/v1/audio/transcriptions` | `POST` | OpenAI-compatible endpoint that receives media files and returns segment-level transcripts. |
+| `/api/transcribe/jobs` | `POST` | Submits an audio/video file as an async transcription job for live segment polling (returns `job_id`). |
+| `/api/transcribe/jobs/{job_id}` | `GET` | Polls progressive segment updates and completion status while streaming keep-alive heartbeats to prevent Gradio SSE idle timeouts. |
+| `/api/transcribe/jobs/{job_id}/cancel` | `POST` | Cancels the active remote transcription job only when the user explicitly clicks **Stop** in the UI. |
+| `/v1/audio/transcriptions` | `POST` | OpenAI-compatible synchronous fallback endpoint used when async job endpoints are unavailable (`404`/`405`). |
 
 ### Remote Parameters
 
