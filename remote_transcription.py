@@ -320,12 +320,13 @@ def transcribe_remote_file_stream(
     beam_size: int = 2,
     condition_on_previous_text: bool = False,
     word_timestamps: bool = False,
-    timeout: int = DEFAULT_TIMEOUT_TRANSCRIBE,
+    timeout: Optional[int] = None,
     poll_interval: float = 1.5,
     job_ref: Optional[Dict[str, str]] = None,
 ) -> Generator[Dict[str, Any], None, None]:
     """Upload audio to /api/transcribe/jobs and stream incremental segments via polling.
-    Falls back to /v1/audio/transcriptions if the server does not expose async jobs.
+    Falls back to /v1/audio/transcriptions (with DEFAULT_TIMEOUT_TRANSCRIBE when timeout is None)
+    if the server does not expose async jobs.
     Does not auto-cancel on client disconnect/SSE timeout; callers cancel explicitly via cancel_remote_job().
     """
     if not os.path.exists(file_path):
@@ -368,7 +369,7 @@ def transcribe_remote_file_stream(
             beam_size=beam_size,
             condition_on_previous_text=condition_on_previous_text,
             word_timestamps=word_timestamps,
-            timeout=timeout,
+            timeout=timeout if timeout is not None else DEFAULT_TIMEOUT_TRANSCRIBE,
         )
         segs = meta.get("segments") or []
         if not segs and meta.get("words"):
@@ -398,7 +399,7 @@ def transcribe_remote_file_stream(
     consecutive_poll_errors = 0
 
     while True:
-        if (time.time() - started_at) > timeout:
+        if timeout is not None and (time.time() - started_at) > timeout:
             raise TimeoutError(f"Timeout trascrizione remota dopo {timeout}s (job {job_id}).")
 
         try:

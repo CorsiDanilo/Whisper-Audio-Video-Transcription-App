@@ -136,9 +136,9 @@ graph LR
 | `/api/models` | `GET` | Lists available models, active model, and whether models are cached/downloaded on the server. |
 | `/api/models/load` | `POST` | Hot-swaps the active model in server memory and re-quantizes compute precision. |
 | `/api/transcribe/jobs` | `POST` | Submits an audio/video file as an async transcription job for live segment polling (returns `job_id`). |
-| `/api/transcribe/jobs/{job_id}` | `GET` | Polls progressive segment updates and completion status while streaming keep-alive heartbeats to prevent Gradio SSE idle timeouts. |
+| `/api/transcribe/jobs/{job_id}` | `GET` | Polls progressive segment updates and completion status with no global job duration cap while streaming keep-alive heartbeats to prevent Gradio SSE idle timeouts. |
 | `/api/transcribe/jobs/{job_id}/cancel` | `POST` | Cancels the active remote transcription job only when the user explicitly clicks **Stop** in the UI. |
-| `/v1/audio/transcriptions` | `POST` | OpenAI-compatible synchronous fallback endpoint used when async job endpoints are unavailable (`404`/`405`). |
+| `/v1/audio/transcriptions` | `POST` | OpenAI-compatible synchronous fallback endpoint (default 1800s timeout) used when async job endpoints are unavailable (`404`/`405`). |
 
 ### Remote Parameters
 
