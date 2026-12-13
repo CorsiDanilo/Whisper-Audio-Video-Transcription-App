@@ -228,6 +228,14 @@ english:
   configurations_accordion: "⚙️ Advanced Configurations"
   explanation_remote_text: "- **Model**: The active Whisper model on the remote server (only downloaded models are shown).\n\n- **Computational Type**: Numerical precision on the server (int8, float16, auto).\n\n- **Language**: Default transcription language on the remote server.\n\n- **VAD Threshold**: Speech detection sensitivity (higher requires clearer speech).\n\n- **Silence Timeout**: Silence duration required before finalizing a sentence segment.\n\n- **Initial Prompt**: Custom vocabulary guide for capitalization, proper nouns, and punctuation."
   settings_interface_title: "## 🌐 Interface & Updates"
+  call_speakers_accordion: "📞 Call & Speakers"
+  call_mode_label: Call Mode
+  call_mode_off: "Off"
+  call_mode_auto: "Auto (Separate tracks)"
+  call_mode_stereo_lr: "Stereo (L/R)"
+  swap_tracks_label: Swap Mic / Speakers
+  diarize_label: Identify speakers (Diarization)
+  num_speakers_label: Max speakers (0 = Auto)
 italian:
   title: '# 🎤 Trascrizione Audio/Video con Modello Whisper'
   browse: 📁 Sfoglia...
@@ -464,4 +472,12 @@ italian:
   configurations_accordion: "⚙️ Configurazioni Avanzate"
   explanation_remote_text: "- **Modello**: Il modello Whisper attivo sul server (mostra SOLO i modelli scaricati).\n\n- **Tipo di Calcolo**: Precisione numerica sul server (int8, float16, auto).\n\n- **Lingua**: Lingua di trascrizione predefinita sul server.\n\n- **Soglia VAD**: Sensibilità di rilevamento vocale (valori più alti richiedono voce più chiara).\n\n- **Timeout Silenzio**: Pausa necessaria per considerare terminata una frase.\n\n- **Prompt Iniziale**: Guida di stile per punteggiatura, parole chiave e termini tecnici."
   settings_interface_title: "## 🌐 Interfaccia e Aggiornamenti"
+  call_speakers_accordion: "📞 Chiamate e Parlanti"
+  call_mode_label: Modalità Chiamata
+  call_mode_off: "Disattivata"
+  call_mode_auto: "Auto (Tracce separate)"
+  call_mode_stereo_lr: "Stereo (L/R)"
+  swap_tracks_label: Inverti Microfono / Altoparlanti
+  diarize_label: Identifica parlanti (Diarizzazione)
+  num_speakers_label: Max parlanti (0 = Auto)
 

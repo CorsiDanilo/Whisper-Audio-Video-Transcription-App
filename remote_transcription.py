@@ -208,6 +208,19 @@ def switch_remote_model(server_url: str, model_name: str, compute_type: Optional
     return False, last_err
 
 
+def _apply_diarize_params(
+    data: Dict[str, Any],
+    diarize: bool,
+    num_speakers: Optional[int],
+) -> None:
+    """Attach diarization form fields only when diarization is enabled."""
+    if not diarize:
+        return
+    data["diarize"] = "true"
+    if num_speakers is not None and num_speakers > 0:
+        data["num_speakers"] = str(int(num_speakers))
+
+
 def transcribe_remote_file(
     file_path: str,
     server_url: str,
@@ -218,6 +231,8 @@ def transcribe_remote_file(
     condition_on_previous_text: bool = True,
     word_timestamps: bool = False,
     timeout: int = DEFAULT_TIMEOUT_TRANSCRIBE,
+    diarize: bool = False,
+    num_speakers: Optional[int] = None,
 ) -> Tuple[str, Dict[str, Any]]:
     """Transcribe an audio file using EXCLUSIVELY POST /v1/audio/transcriptions.
 
@@ -231,6 +246,8 @@ def transcribe_remote_file(
         condition_on_previous_text: Whether to condition next chunk on previous text
         word_timestamps: Whether to extract word-level timestamps
         timeout: Maximum seconds to wait for transcription
+        diarize: Whether to request server-side speaker diarization
+        num_speakers: Optional exact/max speaker count when diarizing
 
     Returns:
         (transcription_text: str, metadata: dict)
@@ -264,6 +281,8 @@ def transcribe_remote_file(
 
     if prompt and prompt.strip():
         data["prompt"] = prompt.strip()
+
+    _apply_diarize_params(data, diarize, num_speakers)
 
     logger.info(f"Invio file '{filename}' a {endpoint} (lingua: {data.get('language', 'auto')}, beam: {data['beam_size']}, word_ts: {data['word_timestamps']})...")
 
@@ -322,6 +341,8 @@ def transcribe_remote_file_stream(
     word_timestamps: bool = False,
     timeout: int = DEFAULT_TIMEOUT_TRANSCRIBE,
     poll_interval: float = 1.5,
+    diarize: bool = False,
+    num_speakers: Optional[int] = None,
 ) -> Generator[Dict[str, Any], None, None]:
     """Upload audio to /api/transcribe/jobs and stream incremental segments via polling.
     Falls back to /v1/audio/transcriptions if the server does not expose async jobs.
@@ -346,6 +367,7 @@ def transcribe_remote_file_stream(
         data["language"] = language.strip().lower()
     if prompt and prompt.strip():
         data["prompt"] = prompt.strip()
+    _apply_diarize_params(data, diarize, num_speakers)
 
     with open(file_path, "rb") as f:
         resp = requests.post(
@@ -368,6 +390,8 @@ def transcribe_remote_file_stream(
             condition_on_previous_text=condition_on_previous_text,
             word_timestamps=word_timestamps,
             timeout=timeout,
+            diarize=diarize,
+            num_speakers=num_speakers,
         )
         segs = meta.get("segments") or []
         if not segs and meta.get("words"):
