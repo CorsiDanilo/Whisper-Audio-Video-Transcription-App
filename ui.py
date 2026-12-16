@@ -196,12 +196,12 @@ def save_config(
             yaml.dump(existing, file, sort_keys=False, allow_unicode=True)
 
         if backend_val == "remote" and remote_server_url:
+            # Only server-side live-streaming tuning is pushed. Language, initial prompt and
+            # compute type are per-request / explicit actions: pushing them would overwrite the
+            # shared server defaults used by every other client (and by OpenAI-compatible apps).
             rem_payload = {
-                "WHISPER_LANGUAGE": language,
-                "WHISPER_COMPUTE_TYPE": compute_type,
                 "VAD_THRESHOLD": float(vad_threshold) if vad_threshold is not None else 0.5,
                 "SILENCE_DURATION_THRESHOLD": float(silence_threshold) if silence_threshold is not None else 0.6,
-                "INITIAL_PROMPT": str(initial_prompt or ""),
             }
             ok_rem, rem_msg = update_remote_settings(remote_server_url, rem_payload)
             if ok_rem:
@@ -1167,10 +1167,11 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
         model_val = active_model if (active_model in choices) else (choices[0] if choices else "")
 
         # Compute updates for ⚙️ Advanced Configurations
-        lang_update = gr.update(value=server_lang.lower()) if server_lang else gr.update()
+        # Keep the user's own language and prompt: server values are shared defaults.
+        lang_update = gr.update()
         vad_update = gr.update(value=float(server_vad))
         silence_update = gr.update(value=float(server_silence))
-        prompt_update = gr.update(value=str(server_prompt))
+        prompt_update = gr.update()
 
         return (
             gr.update(value=status_msg),
@@ -1218,7 +1219,9 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
             gr.Warning(err_text)
             return gr.update(value=err_text)
 
-    whisper_model.change(
+    # .input fires only on user interaction (not when the dropdown is populated programmatically,
+    # e.g. after "Test connection"), so the shared server model is never swapped by accident.
+    whisper_model.input(
         fn=_on_whisper_model_change,
         inputs=[whisper_model, transcription_backend, remote_server_url, compute_type],
         outputs=[remote_status],
@@ -1240,7 +1243,7 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
             gr.Warning(err_text)
             return gr.update(value=err_text)
 
-    compute_type.change(
+    compute_type.input(
         fn=_on_compute_type_change,
         inputs=[compute_type, transcription_backend, remote_server_url, whisper_model],
         outputs=[remote_status],

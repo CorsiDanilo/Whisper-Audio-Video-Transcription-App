@@ -6,9 +6,9 @@ language: it
 whisper_model: small
 compute_type: auto
 temperature: 0
-beam_size: 2
-batch_size: 1
-condition_on_previous_text: true
+beam_size: 1
+batch_size: 4
+condition_on_previous_text: false
 word_timestamps: false
 gemini_model: gemini-flash-latest
 transcription_backend: local

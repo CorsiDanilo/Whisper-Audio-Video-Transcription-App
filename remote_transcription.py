@@ -17,7 +17,8 @@ import requests
 logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT_CONNECT = 6
-DEFAULT_TIMEOUT_TRANSCRIBE = 1800  # 30 minutes for large audio files
+DEFAULT_TIMEOUT_TRANSCRIBE = 1800  # 30 minutes without progress (single-shot /v1 endpoint: total wait)
+MAX_QUEUE_WAIT_SECONDS = 6 * 3600  # upper bound while a job waits in the server FIFO queue
 
 
 def check_server_health(server_url: str, retries: int = 3, retry_delay: float = 1.0) -> Tuple[bool, Dict[str, Any], str]:
@@ -171,7 +172,7 @@ def update_remote_settings(server_url: str, settings_payload: Dict[str, Any], re
     return False, last_err
 
 
-def switch_remote_model(server_url: str, model_name: str, compute_type: Optional[str] = None, retries: int = 2, timeout: int = 90) -> Tuple[bool, str]:
+def switch_remote_model(server_url: str, model_name: str, compute_type: Optional[str] = None, retries: int = 2, timeout: int = 300) -> Tuple[bool, str]:
     """Hot-swap the active Whisper model in server memory via POST /api/models/load with retry support.
 
     Args:
@@ -227,8 +228,8 @@ def transcribe_remote_file(
     language: Optional[str] = None,
     temperature: float = 0.0,
     prompt: Optional[str] = None,
-    beam_size: int = 2,
-    condition_on_previous_text: bool = True,
+    beam_size: int = 1,
+    condition_on_previous_text: bool = False,
     word_timestamps: bool = False,
     timeout: int = DEFAULT_TIMEOUT_TRANSCRIBE,
     diarize: bool = False,
@@ -268,7 +269,7 @@ def transcribe_remote_file(
         "model": "whisper-1",
         "response_format": "verbose_json",
         "temperature": str(temperature) if temperature is not None else "0.0",
-        "beam_size": str(beam_size) if beam_size is not None else "2",
+        "beam_size": str(beam_size) if beam_size is not None else "1",
         "condition_on_previous_text": "true" if condition_on_previous_text else "false",
         "word_timestamps": "true" if word_timestamps else "false",
     }
@@ -336,7 +337,7 @@ def transcribe_remote_file_stream(
     language: Optional[str] = None,
     temperature: float = 0.0,
     prompt: Optional[str] = None,
-    beam_size: int = 2,
+    beam_size: int = 1,
     condition_on_previous_text: bool = False,
     word_timestamps: bool = False,
     timeout: int = DEFAULT_TIMEOUT_TRANSCRIBE,
@@ -347,6 +348,9 @@ def transcribe_remote_file_stream(
     """Upload audio to /api/transcribe/jobs and stream incremental segments via polling.
     Falls back to /v1/audio/transcriptions if the server does not expose async jobs.
     Cancels the remote job automatically if the caller stops consuming (e.g. GeneratorExit).
+
+    ``timeout`` is an inactivity timeout: it resets whenever the job makes progress, and it is
+    suspended while the job is queued behind other jobs (bounded by MAX_QUEUE_WAIT_SECONDS).
     """
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File audio non trovato: {file_path}")
@@ -359,7 +363,7 @@ def transcribe_remote_file_stream(
 
     data: Dict[str, Any] = {
         "temperature": str(temperature) if temperature is not None else "0.0",
-        "beam_size": str(beam_size) if beam_size is not None else "2",
+        "beam_size": str(beam_size) if beam_size is not None else "1",
         "condition_on_previous_text": "true" if condition_on_previous_text else "false",
         "word_timestamps": "true" if word_timestamps else "false",
     }
@@ -415,13 +419,14 @@ def transcribe_remote_file_stream(
     next_index = 0
     finished = False
     started_at = time.time()
+    last_activity_at = started_at
+    last_signature = None
     poll_url = f"{clean_url}/api/transcribe/jobs/{job_id}"
     consecutive_poll_errors = 0
 
     try:
         while True:
-            if (time.time() - started_at) > timeout:
-                raise TimeoutError(f"Timeout trascrizione remota dopo {timeout}s (job {job_id}).")
+            now = time.time()
 
             try:
                 poll_resp = requests.get(
@@ -443,6 +448,22 @@ def transcribe_remote_file_stream(
             job_data = poll_resp.json()
             status = job_data.get("status", "processing")
             new_segments = job_data.get("segments") or []
+
+            signature = (
+                status,
+                round(float(job_data.get("progress") or 0.0), 1),
+                round(float(job_data.get("processed_sec") or 0.0), 1),
+                len(new_segments),
+            )
+            if signature != last_signature:
+                last_signature = signature
+                last_activity_at = now
+            if status == "queued":
+                if (now - started_at) > MAX_QUEUE_WAIT_SECONDS:
+                    raise TimeoutError(f"Timeout in coda sul server remoto dopo {MAX_QUEUE_WAIT_SECONDS}s (job {job_id}).")
+                last_activity_at = now
+            elif (now - last_activity_at) > timeout:
+                raise TimeoutError(f"Nessun progresso dal server remoto per {timeout}s (job {job_id}).")
 
             if new_segments:
                 next_index = job_data.get("next_index", next_index + len(new_segments))
