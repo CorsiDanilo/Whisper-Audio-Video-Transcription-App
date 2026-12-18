@@ -1,6 +1,7 @@
 import os
 import re
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
@@ -244,6 +245,24 @@ def _is_loopback_host(server_name):
     return normalized in {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
 
 
+def _resolve_favicon_path(filename="logo.png"):
+    """Locate the bundled project icon (source tree, PyInstaller bundle, or exe dir)."""
+    candidates = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(os.path.join(meipass, filename))
+    candidates.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), filename))
+    exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+    candidates.extend([
+        os.path.join(exe_dir, filename),
+        os.path.join(exe_dir, "_internal", filename),
+    ])
+    for candidate in candidates:
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
 def get_gradio_launch_kwargs(**overrides):
     server_name = os.getenv("WHISPER_GRADIO_SERVER_NAME", "127.0.0.1")
     share = _env_bool("WHISPER_GRADIO_SHARE", False)
@@ -251,6 +270,9 @@ def get_gradio_launch_kwargs(**overrides):
         "server_name": server_name,
         "share": share,
     }
+    favicon_path = _resolve_favicon_path()
+    if favicon_path:
+        kwargs["favicon_path"] = favicon_path
     kwargs.update(overrides)
 
     username = os.getenv("WHISPER_GRADIO_AUTH_USER")
