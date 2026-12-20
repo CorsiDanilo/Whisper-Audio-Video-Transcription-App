@@ -236,6 +236,7 @@ english:
   swap_tracks_label: Swap Mic / Speakers
   diarize_label: Identify speakers (Diarization)
   num_speakers_label: Max speakers (0 = Auto)
+  show_speakers_label: Show speakers
 italian:
   title: '# 🎤 Trascrizione Audio/Video con Modello Whisper'
   browse: 📁 Sfoglia...
@@ -480,4 +481,5 @@ italian:
   swap_tracks_label: Inverti Microfono / Altoparlanti
   diarize_label: Identifica parlanti (Diarizzazione)
   num_speakers_label: Max parlanti (0 = Auto)
+  show_speakers_label: Mostra parlanti
 
