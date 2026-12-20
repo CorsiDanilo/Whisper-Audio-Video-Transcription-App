@@ -1,5 +1,25 @@
 # Changelog
 
+## [3.6.0] - 2026-12-20
+
+### Added
+
+* **Call Mode Track Extraction**: Added support for extracting separate call audio tracks (`off`, `auto`, `stereo_lr`) with optional mic/speakers track swapping (`audio_processing.py`, `transcription.py`, `ui.py`).
+* **ONNX Speaker Diarization**: Added local speaker diarization powered by `sherpa-onnx` (`diarization.py`) with lazy open-access ONNX model download and speaker-count hint (`num_speakers`, `0 = Auto`), plus forwarding of `diarize` and `num_speakers` parameters to the remote Whisper STT backend (`remote_transcription.py`).
+* **Show / Hide Speakers Toggle**: Added a `Show speakers` / `Mostra parlanti` checkbox next to the copy button (`ui.py`, `settings/locales.yaml`) to hide `[Speaker X]:` / `**Speaker X:**` prefixes in the displayed transcript and copy plain text without modifying the saved file.
+* **Gradio Web Favicon**: Configured the project logo as the Gradio web interface favicon (`security_utils.py`).
+* **Automated Tests**: Added unit tests covering audio track extraction, diarization, remote diarization forwarding, timeline merging, and favicon setup (`tests/test_audio_tracks.py`, `tests/test_diarization.py`, `tests/test_remote_diarize.py`, `tests/test_timeline_merge.py`, `tests/test_security_utils.py`).
+* Added `sherpa-onnx` across platform and Docker requirement matrices (`requirements_cpu.txt`, `requirements_gpu.txt`, `requirements_linux.txt`, `requirements_macos.txt`, `requirements_docker_cpu.txt`, `requirements_docker_gpu.txt`).
+
+### Changed
+
+* Updated default transcription settings for faster out-of-the-box performance (`beam_size=1` in `remote_transcription.py` and `settings/default.yaml`).
+* Updated `remote_transcription.py` to support progress-based inactivity timeouts (`last_activity_at` and `MAX_QUEUE_WAIT_SECONDS`) while preserving explicit cancellation via `job_ref` and `cancel_remote_job()`.
+
+### Fixed
+
+* Prevented the client from overwriting shared remote server settings when connecting or adjusting UI options (`ui.py`, `remote_transcription.py`).
+
 ## [3.5.0] - 2026-12-03
 
 ### Added
