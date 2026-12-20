@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import signal
 import sys
 import yaml
@@ -197,12 +198,12 @@ def save_config(
             yaml.dump(existing, file, sort_keys=False, allow_unicode=True)
 
         if backend_val == "remote" and remote_server_url:
+            # Only server-side live-streaming tuning is pushed. Language, initial prompt and
+            # compute type are per-request / explicit actions: pushing them would overwrite the
+            # shared server defaults used by every other client (and by OpenAI-compatible apps).
             rem_payload = {
-                "WHISPER_LANGUAGE": language,
-                "WHISPER_COMPUTE_TYPE": compute_type,
                 "VAD_THRESHOLD": float(vad_threshold) if vad_threshold is not None else 0.5,
                 "SILENCE_DURATION_THRESHOLD": float(silence_threshold) if silence_threshold is not None else 0.6,
-                "INITIAL_PROMPT": str(initial_prompt or ""),
             }
             ok_rem, rem_msg = update_remote_settings(remote_server_url, rem_payload)
             if ok_rem:
@@ -251,6 +252,10 @@ def reset_fields():
         default_provider,         # provider
         gr.update(value=default_brand, visible=has_gemini and (default_provider == "Google")), # google_brand_radio
         gr.update(visible=not (default_provider == "Google")), # custom_llm_box
+        "off",                    # call_mode_dropdown
+        gr.update(value=False, visible=False, interactive=False), # swap_tracks_checkbox
+        False,                    # diarize_checkbox
+        0,                        # num_speakers_input
     )
 
 
@@ -737,6 +742,41 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
                 with gr.Row():
                     save_configurations = gr.Button(_("save_configurations"), variant="secondary", visible=not _init_is_remote)
 
+            with gr.Accordion(_("call_speakers_accordion"), open=False):
+                with gr.Row():
+                    call_mode_dropdown = gr.Dropdown(
+                        choices=[
+                            (_("call_mode_off"), "off"),
+                            (_("call_mode_auto"), "auto"),
+                            (_("call_mode_stereo_lr"), "stereo_lr"),
+                        ],
+                        value="off",
+                        label=_("call_mode_label"),
+                        scale=2,
+                    )
+                    swap_tracks_checkbox = gr.Checkbox(
+                        value=False,
+                        label=_("swap_tracks_label"),
+                        visible=False,
+                        interactive=False,
+                        scale=1,
+                    )
+                with gr.Row():
+                    diarize_checkbox = gr.Checkbox(
+                        value=False,
+                        label=_("diarize_label"),
+                        scale=2,
+                    )
+                    num_speakers_input = gr.Number(
+                        value=0,
+                        minimum=0,
+                        maximum=8,
+                        step=1,
+                        precision=0,
+                        label=_("num_speakers_label"),
+                        scale=1,
+                    )
+
             config_path_input = gr.State("settings/default.yaml")
 
             with gr.Row():
@@ -764,7 +804,10 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
             with gr.Row():
                 gr.Markdown(_("transcription_title"))
             with gr.Accordion(_("transcription_accordion")):
-                copy_transcription_button = gr.Button(_("copy_transcription"), variant="secondary", size="sm")
+                with gr.Row():
+                    copy_transcription_button = gr.Button(_("copy_transcription"), variant="secondary", size="sm", scale=3)
+                    show_speakers_checkbox = gr.Checkbox(value=True, label=_("show_speakers_label"), scale=1)
+                raw_transcription_state = gr.State("")
                 output_text = gr.Markdown(_("transcription_placeholder"), container=True, line_breaks=True, elem_classes="scrollable-markdown")
 
             transcript_file_path = gr.State()
@@ -1130,10 +1173,11 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
         model_val = active_model if (active_model in choices) else (choices[0] if choices else "")
 
         # Compute updates for ⚙️ Advanced Configurations
-        lang_update = gr.update(value=server_lang.lower()) if server_lang else gr.update()
+        # Keep the user's own language and prompt: server values are shared defaults.
+        lang_update = gr.update()
         vad_update = gr.update(value=float(server_vad))
         silence_update = gr.update(value=float(server_silence))
-        prompt_update = gr.update(value=str(server_prompt))
+        prompt_update = gr.update()
 
         return (
             gr.update(value=status_msg),
@@ -1181,7 +1225,9 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
             gr.Warning(err_text)
             return gr.update(value=err_text)
 
-    whisper_model.change(
+    # .input fires only on user interaction (not when the dropdown is populated programmatically,
+    # e.g. after "Test connection"), so the shared server model is never swapped by accident.
+    whisper_model.input(
         fn=_on_whisper_model_change,
         inputs=[whisper_model, transcription_backend, remote_server_url, compute_type],
         outputs=[remote_status],
@@ -1203,7 +1249,7 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
             gr.Warning(err_text)
             return gr.update(value=err_text)
 
-    compute_type.change(
+    compute_type.input(
         fn=_on_compute_type_change,
         inputs=[compute_type, transcription_backend, remote_server_url, whisper_model],
         outputs=[remote_status],
@@ -1429,12 +1475,46 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
             provider,
             google_brand_radio,
             custom_llm_box,
+            call_mode_dropdown,
+            swap_tracks_checkbox,
+            diarize_checkbox,
+            num_speakers_input,
         ]
     ).then(fn=lambda: False, inputs=[], outputs=[fix_text_mode])
 
-    def transcribe_wrapper(file_paths_text, device, cpu_threads, num_workers, language, whisper_model, compute_type, temperature, beam_size, batch_size, condition_on_previous_text, word_timestamps, output_format=".txt", output_dir_override="", backend_choice=None, remote_url="http://192.168.1.32:8088", initial_prompt="", remote_job_ref=None, progress=gr.Progress(track_tqdm=False)):
+    def _on_call_mode_change(selected_call_mode):
+        enabled = (selected_call_mode or "off") != "off"
+        if not enabled:
+            return gr.update(visible=False, interactive=False, value=False)
+        return gr.update(visible=True, interactive=True)
+
+    call_mode_dropdown.change(
+        fn=_on_call_mode_change,
+        inputs=[call_mode_dropdown],
+        outputs=[swap_tracks_checkbox],
+    )
+
+    _SPEAKER_PREFIX_RE = re.compile(r"^(?:\[[^\]]+\]:\s*|\*\*[^*]+:\*\*\s*)")
+
+    def _format_transcription_display(raw_text, show_speakers=True):
+        if show_speakers or not raw_text:
+            return raw_text
+        cleaned_lines = []
+        for line in raw_text.splitlines():
+            stripped = _SPEAKER_PREFIX_RE.sub("", line, count=1)
+            if stripped != line and not stripped.strip():
+                continue
+            cleaned_lines.append(stripped)
+        return "\n".join(cleaned_lines)
+
+    def _toggle_show_speakers(raw_text, show_speakers):
+        if not raw_text:
+            return gr.update()
+        return _format_transcription_display(raw_text, show_speakers)
+
+    def transcribe_wrapper(file_paths_text, device, cpu_threads, num_workers, language, whisper_model, compute_type, temperature, beam_size, batch_size, condition_on_previous_text, word_timestamps, output_format=".txt", output_dir_override="", backend_choice=None, remote_url="http://192.168.1.32:8088", initial_prompt="", call_mode="off", swap_tracks=False, diarize=False, num_speakers=0, show_speakers=True, remote_job_ref=None, progress=gr.Progress(track_tqdm=False)):
         if not file_paths_text or not file_paths_text.strip():
-            yield _("invalid_file").format("No file selected"), None, gr.update(visible=False), gr.update(visible=False), gr.update()
+            yield _("invalid_file").format("No file selected"), "", None, gr.update(visible=False), gr.update(visible=False), gr.update()
             return
 
         if isinstance(remote_job_ref, dict):
@@ -1444,7 +1524,7 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
         backend_val = "remote" if is_remote else "local"
 
         progress(0.05, desc=_("progress_prep_transcription"))
-        yield _("transcription_in_progress"), None, gr.update(visible=False), gr.update(visible=False), gr.update()
+        yield _("transcription_in_progress"), "", None, gr.update(visible=False), gr.update(visible=False), gr.update()
 
         raw_paths = [p.strip() for p in file_paths_text.strip().split('\n') if p.strip()]
         
@@ -1463,7 +1543,7 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
         file_paths_text_new = "\n".join(expanded_paths)
 
         if not expanded_paths:
-            yield _("invalid_file").format("No valid files found"), None, gr.update(visible=False), gr.update(visible=False), file_paths_text
+            yield _("invalid_file").format("No valid files found"), "", None, gr.update(visible=False), gr.update(visible=False), file_paths_text
             return
 
         valid_paths = []
@@ -1472,7 +1552,7 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
                 valid_paths.append(str(validate_local_media_path(path)))
             except SecurityError as e:
                 logging.warning("Rejected media path: %s", e)
-                yield _("invalid_file").format(f"{path}: {e}"), None, gr.update(visible=False), gr.update(visible=False), file_paths_text_new
+                yield _("invalid_file").format(f"{path}: {e}"), "", None, gr.update(visible=False), gr.update(visible=False), file_paths_text_new
                 return
 
         # Compute timestamped output directory
@@ -1482,6 +1562,21 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
 
         progress_desc = _("progress_uploading_remote") if is_remote else _("progress_loading_whisper")
         progress(0.15, desc=progress_desc)
+
+        normalized_call_mode = (call_mode or "off").strip().lower() if isinstance(call_mode, str) else "off"
+        if normalized_call_mode not in {"off", "auto", "stereo_lr"}:
+            normalized_call_mode = "off"
+        normalized_swap_tracks = bool(swap_tracks) if normalized_call_mode != "off" else False
+        normalized_diarize = bool(diarize)
+        normalized_num_speakers = None
+        if num_speakers is not None:
+            try:
+                parsed_num_speakers = int(num_speakers)
+                if parsed_num_speakers > 0:
+                    normalized_num_speakers = parsed_num_speakers
+            except (TypeError, ValueError):
+                normalized_num_speakers = None
+
         for transcription, output_path, _folder_path in transcribe_file(
             valid_paths, device, cpu_threads, num_workers, language,
             whisper_model, compute_type, temperature, beam_size,
@@ -1489,13 +1584,18 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
             output_format, output_dir=output_dir, common_root=common_root,
             backend=backend_val, remote_server_url=remote_url,
             initial_prompt=initial_prompt,
+            call_mode=normalized_call_mode,
+            swap_tracks=normalized_swap_tracks,
+            diarize=normalized_diarize,
+            num_speakers=normalized_num_speakers,
             remote_job_ref=remote_job_ref,
         ):
+            displayed = _format_transcription_display(transcription, show_speakers)
             if output_path:
                 last_output_path = output_path
-                yield transcription, output_path, gr.update(visible=True), gr.update(visible=True), file_paths_text_new
+                yield displayed, transcription, output_path, gr.update(visible=True), gr.update(visible=True), file_paths_text_new
             else:
-                yield transcription, output_path, gr.update(visible=False), gr.update(visible=False), file_paths_text_new
+                yield displayed, transcription, output_path, gr.update(visible=False), gr.update(visible=False), file_paths_text_new
 
         progress(1.0, desc=_("progress_transcription_completed"))
         # Save combined transcription file at session end only when multiple files are processed
@@ -1524,9 +1624,13 @@ with gr.Blocks(title="Whisper Utility", head=js_head_script) as demo:
     )
     proc_event = proc_start.then(
         fn=transcribe_wrapper,
-        inputs=[file_path_input, device, cpu_threads, num_workers, language, whisper_model, compute_type, temperature, beam_size, batch_size, condition_on_previous_text, word_timestamps, output_format, output_dir_display, transcription_backend, remote_server_url, initial_prompt, active_remote_job],
-        outputs=[output_text, transcript_file_path, save_transcript_button, submit_query_button, file_path_input],
-        stream_every=0.1
+        inputs=[file_path_input, device, cpu_threads, num_workers, language, whisper_model, compute_type, temperature, beam_size, batch_size, condition_on_previous_text, word_timestamps, output_format, output_dir_display, transcription_backend, remote_server_url, initial_prompt, call_mode_dropdown, swap_tracks_checkbox, diarize_checkbox, num_speakers_input, show_speakers_checkbox, active_remote_job],
+        outputs=[output_text, raw_transcription_state, transcript_file_path, save_transcript_button, submit_query_button, file_path_input],
+    )
+    show_speakers_checkbox.change(
+        fn=_toggle_show_speakers,
+        inputs=[raw_transcription_state, show_speakers_checkbox],
+        outputs=[output_text],
     )
     proc_event.then(
         fn=set_status_completed,
